@@ -22,6 +22,7 @@ along with GNU Emacs Mac port.  If not, see <https://www.gnu.org/licenses/>.  */
 
 #include "macterm.h"
 
+#include <AppKit/AppKit.h>
 #include <sys/socket.h>
 
 #include "character.h"
@@ -2814,6 +2815,11 @@ mac_with_suppressed_transparent_titlebar( NSWindow* window, BOOL assumeTranspare
   else
     windowStyle = NSWindowStyleMaskBorderless;
 
+  if (FRAME_UNDECORATED_ROUND (f))
+    {
+      windowStyle |= NSFullSizeContentViewWindowMask;
+    }
+
   if (oldWindow == nil)
     {
       NSScreen *screen = nil;
@@ -2945,6 +2951,14 @@ mac_with_suppressed_transparent_titlebar( NSWindow* window, BOOL assumeTranspare
       [window setIgnoresMouseEvents:YES];
       [window setExcludedFromWindowsMenu:YES];
       window.animationBehavior = NSWindowAnimationBehaviorNone;
+    }
+  if (FRAME_UNDECORATED_ROUND (f))
+    {
+      [window setTitlebarAppearsTransparent:YES];
+      [window setTitleVisibility:NSWindowTitleHidden];
+      [[window standardWindowButton:NSWindowCloseButton] setHidden:YES];
+      [[window standardWindowButton:NSWindowMiniaturizeButton] setHidden:YES];
+      [[window standardWindowButton:NSWindowZoomButton] setHidden:YES];
     }
 }
 
@@ -4533,10 +4547,10 @@ mac_with_suppressed_transparent_titlebar( NSWindow* window, BOOL assumeTranspare
 - (void)updateWindowStyle
 {
   BOOL shouldBeTitled = self.shouldBeTitled;
+  struct frame *f = emacsFrame;
 
   if (emacsWindow.hasTitleBar != shouldBeTitled)
     {
-      struct frame *f = emacsFrame;
       Lisp_Object tool_bar_lines = get_frame_param (f, Qtool_bar_lines);
 
       if (FIXNUMP (tool_bar_lines) && XFIXNUM (tool_bar_lines) > 0)
@@ -4550,6 +4564,11 @@ mac_with_suppressed_transparent_titlebar( NSWindow* window, BOOL assumeTranspare
 	    gui_set_frame_parameters (f, list1 (Fcons (Qtool_bar_lines,
 						       tool_bar_lines)));
 	  });
+      [self setupWindow];
+    }
+
+  if (([emacsWindow styleMask] & NSFullSizeContentViewWindowMask) != FRAME_UNDECORATED_ROUND (f))
+    {
       [self setupWindow];
     }
 

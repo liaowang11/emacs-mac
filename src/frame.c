@@ -1189,6 +1189,7 @@ make_frame (bool mini_p)
   f->horizontal_scroll_bars = false;
   f->want_fullscreen = FULLSCREEN_NONE;
   f->undecorated = false;
+  f->undecorated_round = false;
 #ifndef HAVE_NTGUI
   f->override_redirect = false;
 #endif
@@ -4150,6 +4151,9 @@ static const struct frame_parm_table frame_parms[] =
   {"tool-bar-position",		SYMBOL_INDEX (Qtool_bar_position)},
   {"inhibit-double-buffering",  SYMBOL_INDEX (Qinhibit_double_buffering)},
   {"undecorated",		SYMBOL_INDEX (Qundecorated)},
+#if defined HAVE_NS || defined HAVE_MACGUI
+  {"undecorated-round",		SYMBOL_INDEX (Qundecorated_round)},
+#endif
   {"parent-frame",		SYMBOL_INDEX (Qparent_frame)},
   {"skip-taskbar",		SYMBOL_INDEX (Qskip_taskbar)},
   {"no-focus-on-map",		SYMBOL_INDEX (Qno_focus_on_map)},
@@ -4231,6 +4235,9 @@ enum x_frame_parameter
   TOOL_BAR_POSITION,
   INHIBIT_DOUBLE_BUFFERING,
   UNDECORATED,
+#if defined HAVE_NS || defined HAVE_MACGUI
+  UNDECORATED_ROUND,
+#endif
   PARENT_FRAME,
   SKIP_TASKBAR,
   NO_FOCUS_ON_MAP,
@@ -7374,6 +7381,7 @@ syms_of_frame (void)
   DEFSYM (Qicon, "icon");
   DEFSYM (Qminibuffer, "minibuffer");
   DEFSYM (Qundecorated, "undecorated");
+  DEFSYM (Qundecorated_round, "undecorated-round");
   DEFSYM (Qno_special_glyphs, "no-special-glyphs");
   DEFSYM (Qparent_frame, "parent-frame");
   DEFSYM (Qskip_taskbar, "skip-taskbar");
