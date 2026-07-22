@@ -49,8 +49,8 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #ifdef HAVE_SETRLIMIT
 # include <sys/resource.h>
 
-/* If NOFILE_LIMIT.rlim_cur is greater than FD_SETSIZE, then
-   NOFILE_LIMIT is the initial limit on the number of open files,
+/* If NOFILE_LIMIT.rlim_cur is nonzero, Emacs changed the soft limit
+   on the number of open files, and NOFILE_LIMIT is the initial limit,
    which should be restored in child processes.  */
 static struct rlimit nofile_limit;
 #endif
@@ -8800,7 +8800,7 @@ void
 restore_nofile_limit (void)
 {
 #ifdef HAVE_SETRLIMIT
-  if (FD_SETSIZE < nofile_limit.rlim_cur)
+  if (nofile_limit.rlim_cur != 0)
     setrlimit (RLIMIT_NOFILE, &nofile_limit);
 #endif
 }
@@ -8868,20 +8868,25 @@ init_process_emacs (int sockfd)
 #endif
 
 #ifdef HAVE_SETRLIMIT
-  /* Don't allocate more than FD_SETSIZE file descriptors for Emacs itself.
-     This is for performance, so that we needn't open file descriptors
-     only to immediately close them and fail.  The rest of this module
-     does not rely on emacs_open, accept4, socket, emacs_pipe, etc.
-     to always return values less than FD_SETSIZE, since not every
-     platform has setrlimit, and even for those that do, an Emacs
-     module or even some other process can raise Emacs's limit.  */
+  /* Give Emacs itself FD_SETSIZE file descriptors, raising or
+     lowering the soft limit as the hard limit permits; more would be
+     unusable with select, fewer starves file watchers on large
+     projects.  Subprocesses get the original limit back; see
+     restore_nofile_limit.  The rest of this module does not rely on
+     emacs_open, accept4, socket, emacs_pipe, etc. to always return
+     values less than FD_SETSIZE, since not every platform has
+     setrlimit, and even for those that do, an Emacs module or even some
+     other process can raise Emacs's limit.  */
   if (getrlimit (RLIMIT_NOFILE, &nofile_limit) != 0)
     nofile_limit.rlim_cur = 0;
-  else if (FD_SETSIZE < nofile_limit.rlim_cur)
+  else
     {
       struct rlimit rlim = nofile_limit;
       rlim.rlim_cur = FD_SETSIZE;
-      if (setrlimit (RLIMIT_NOFILE, &rlim) != 0)
+      if (rlim.rlim_max != RLIM_INFINITY && rlim.rlim_max < rlim.rlim_cur)
+	rlim.rlim_cur = rlim.rlim_max;
+      if (rlim.rlim_cur == nofile_limit.rlim_cur
+	  || setrlimit (RLIMIT_NOFILE, &rlim) != 0)
 	nofile_limit.rlim_cur = 0;
     }
 #endif
