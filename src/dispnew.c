@@ -2646,6 +2646,13 @@ build_frame_matrix_from_leaf_window (struct glyph_matrix *frame_matrix, struct w
 	     be something tty redisplay implicitly relies on.  */
 	  struct glyph *to = frame_row->glyphs[TEXT_AREA] + window_matrix->matrix_x;
 	  struct glyph *from = window_row->glyphs[0];
+
+	  /* mirror_make_current swaps the used counts along with the
+	     glyph pointers.  Without these counts the next redisplay
+	     can fill the copied glyphs with spaces.  */
+	  struct glyph_row *dest = w->desired_matrix->rows + window_y;
+	  memcpy (dest->used, window_row->used, sizeof dest->used);
+
 	  for (int i = 0; i < window_matrix->matrix_w; ++i)
 	    {
 	      to[i] = from[i];
