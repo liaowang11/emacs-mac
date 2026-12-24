@@ -66,7 +66,6 @@
 ;; Pacify byte-compiler.
 (require 'cl-lib)
 (declare-function file-notify-rm-watch "filenotify")
-(declare-function netrc-parse "netrc")
 (defvar auto-save-file-name-transforms)
 (defvar tramp-prefix-format)
 (defvar tramp-prefix-regexp)
@@ -283,8 +282,7 @@ pair of the form (KEY VALUE).  The following KEYs are defined:
     - \"%t\" is replaced by the temporary file name produced with
       `tramp-make-tramp-temp-file'.
     - \"%k\" indicates the keep-date parameter of a program, if exists.
-    - \"%c\" adds additional `tramp-ssh-controlmaster-options'
-      options for the first hop.
+    - \"%c\" calls `tramp-ssh-or-plink-options' for the first hop.
     - \"%n\" expands to \"2>/dev/null\".
     - \"%w\" is replaced by the `tramp-ssh-setenv-term'
       argument if it is supported.
@@ -571,9 +569,8 @@ interpreted as a regular expression which always matches."
 ;; <https://debbugs.gnu.org/cgi/bugreport.cgi?bug=38079#20>.
 (defcustom tramp-restricted-shell-hosts-alist
   (when (and (eq system-type 'windows-nt)
-             (not (string-match-p
-		   (rx "sh" eol)
-		   (file-name-sans-extension tramp-encoding-shell))))
+             (not (string-suffix-p
+		   "sh" (file-name-sans-extension tramp-encoding-shell))))
     (list (rx
 	   bos (| (literal (downcase tramp-system-name))
 		  (literal (upcase tramp-system-name)))
@@ -1043,7 +1040,7 @@ Should always start with \"\\\\=`\".  Derived from `tramp-prefix-format'.")
 
 (defvar tramp-method-regexp nil ; Initialized when defining `tramp-syntax'!
   "Regexp matching method identifiers.
-The `ftp' syntax does not support methods.")
+The `simplified' syntax does not support methods.")
 
 (defconst tramp-postfix-method-format-alist
   '((default    . ":")
@@ -1071,7 +1068,7 @@ Used in `tramp-make-tramp-file-name'.")
 Derived from `tramp-postfix-method-format'.")
 
 (defconst tramp-user-regexp
-  (rx (| (+ (not (any "/\\^$?*:;|[]{}()<>`'\"" blank)))
+  (rx (| (+ (not (any "/\\^$!#&?*:;,|[]{}()<>`'\"" blank control)))
 	 ;; Environment variable.
 	 (: "$" (+ (any "_" alnum)))))
   "Regexp matching user names.")
@@ -1655,6 +1652,17 @@ If nil, return `tramp-default-port'."
   (or (tramp-file-name-port vec)
       (tramp-get-method-parameter vec 'tramp-default-port)))
 
+(defsubst tramp-get-connection-local-criteria (vec)
+  "Get connection-local criteria for VEC."
+  (append
+   '(:application tramp)
+   (and-let* ((method (tramp-file-name-method vec)))
+     `(:protocol ,(substring-no-properties method)))
+   (and-let* ((user-domain (tramp-file-name-user-domain vec)))
+     `(:user ,(substring-no-properties user-domain)))
+   (and-let* ((host-port (tramp-file-name-host-port vec)))
+     `(:machine ,(substring-no-properties host-port)))))
+
 ;;;###tramp-autoload
 (defun tramp-file-name-unify (vec &optional localname)
   "Unify VEC by removing localname and hop from `tramp-file-name' structure.
@@ -1826,6 +1834,11 @@ This is HOST, if non-nil.  Otherwise, do a lookup in
 	result
       (propertize result 'tramp-default t))))
 
+(defvar tramp-allow-double-percent (not (eq system-type 'windows-nt))
+  "Whether a pattern \"%NAME%\" can be used in user or host names.
+It is not recommended to change this variable globally.  Instead, it
+should be set connection-local.")
+
 ;;;###tramp-autoload
 (defun tramp-dissect-file-name (name &optional nodefault)
   "Return a `tramp-file-name' structure of NAME, a remote file name.
@@ -1849,7 +1862,7 @@ default values are used."
 	    domain port v)
 	(when user
 	  (while (string-match (rx bos "$" (group (+ (any "_" alnum))) eos) user)
-	    (setq user (getenv (match-string 1 user))))
+	    (setq user (or (getenv (match-string 1 user)) "")))
 	  (when (string-match tramp-user-with-domain-regexp user)
 	    (setq domain (match-string 2 user)
 		  user (match-string 1 user))))
@@ -1879,11 +1892,10 @@ default values are used."
 	      (setq
 	       hop (tramp-format-spec hop (format-spec-make ?h host ?u user))))))
 
-	;; Return result.
-	(prog1
-	    (setq v (make-tramp-file-name
-		     :method method :user user :domain domain :host host
-		     :port port :localname localname :hop hop))
+	;; Return result.  Apply sanity checks.
+	(prog1 (setq v (make-tramp-file-name
+			:method method :user user :domain domain :host host
+			:port port :localname localname :hop hop))
 	  ;; The method must be known.
 	  (unless (or nodefault non-essential
 		      (assoc method tramp-methods))
@@ -1892,7 +1904,37 @@ default values are used."
 	  ;; Only some methods from tramp-sh.el do support multi-hops.
 	  (unless (or (null hop) nodefault non-essential (tramp-multi-hop-p v))
 	    (tramp-user-error
-	     v "Method `%s' is not supported for multi-hops" method)))))))
+	     v "Method `%s' is not supported for multi-hops" method))
+	  (let (connection-local-variables-alist)
+	    (hack-connection-local-variables
+	     (tramp-get-connection-local-criteria v))
+	    (let ((allow-double-percent
+		   (alist-get
+		    'tramp-allow-double-percent
+		    connection-local-variables-alist
+		    tramp-allow-double-percent)))
+	      ;; User name could be invalid after expansion of
+	      ;; environment variables, or contain a literal
+	      ;; environment variable.
+	      (unless (tramp-string-empty-or-nil-p user)
+		(when (or (not (string-match-p tramp-user-regexp user))
+			  (string-match-p
+			   (rx "$") (tramp-file-name-user-domain v))
+			  (and (not allow-double-percent)
+			       (string-match-p
+				(rx "%" (* nonl) "%")
+				(tramp-file-name-user-domain v))))
+		  (tramp-user-error
+		   v "Not a valid user name: \"%s\""
+		   (tramp-file-name-user-domain v))))
+	      ;; Host name could contain a literal environment variable.
+	      (unless (tramp-string-empty-or-nil-p host)
+		(when (or (not (string-match-p tramp-host-regexp host))
+			  (string-match-p (rx "$") host)
+			  (and (not allow-double-percent)
+			       (string-match-p (rx "%" (* nonl) "%") host)))
+		  (tramp-user-error
+		   v "Not a valid host name: \"%s\"" host))))))))))
 
 ;; We cannot use the `declare' form for `tramp-suppress-trace' in
 ;; autoloaded functions, because the tramp-loaddefs.el generation
@@ -1956,45 +1998,30 @@ See `tramp-dissect-file-name' for details."
       (format "*tramp/%s %s@%s*" method user-domain host-port))))
 
 ;;;###tramp-autoload
-(defun tramp-make-tramp-file-name (&rest args)
-  "Construct a Tramp file name from ARGS.
+(defun tramp-make-tramp-file-name (vec &optional localname)
+  "Construct a Tramp file name from VEC.
 If LOCALNAME is nil, the value in VEC is used.  If it is a
 symbol, a null localname will be used.  Otherwise, LOCALNAME is
 expected to be a string, which will be used."
-  (declare (advertised-calling-convention (vec &optional localname) "29.1"))
-  (let (method user domain host port localname hop)
-    (cond
-     ((tramp-file-name-p (car args))
-      (setq method (tramp-file-name-method (car args))
-	    user (tramp-file-name-user (car args))
-	    domain (tramp-file-name-domain (car args))
-	    host (tramp-file-name-host (car args))
-	    port (tramp-file-name-port (car args))
-	    localname (tramp-file-name-localname (car args))
-	    hop (tramp-file-name-hop (car args)))
-      (when (cadr args)
-	(setq localname (and (stringp (cadr args)) (cadr args))))
-      (when hop
-	;; Do not keep the hop for the "archive" method.
-	(when (string-equal method tramp-archive-method)
-	  (setq hop nil))
-	;; Keep hop in file name for completion or when indicated.
-	(unless (or minibuffer-completing-file-name tramp-show-ad-hoc-proxies)
-	  (setq hop nil))
-	;; Assure that the hops are in `tramp-default-proxies-alist'.
-	;; In tramp-archive.el, the slot `hop' is used for the archive
-	;; file name.
-	(unless (or minibuffer-completing-file-name
-		    (string-equal method tramp-archive-method))
-	  (tramp-add-hops (car args)))))
-
-     (t (setq method (nth 0 args)
-	      user (nth 1 args)
-	      domain (nth 2 args)
-	      host (nth 3 args)
-	      port (nth 4 args)
-	      localname (nth 5 args)
-	      hop (nth 6 args))))
+  (let (method user domain host port hop)
+    (setq method (tramp-file-name-method vec)
+	  user (tramp-file-name-user vec)
+	  domain (tramp-file-name-domain vec)
+	  host (tramp-file-name-host vec)
+	  port (tramp-file-name-port vec)
+	  hop (tramp-file-name-hop vec)
+	  localname
+	  (cond
+	   ((null localname) (tramp-file-name-localname vec))
+	   ((stringp localname) localname)
+	   (t nil)))
+    (when hop
+      ;; Keep hop in file name for completion or when indicated.
+      (unless (or minibuffer-completing-file-name tramp-show-ad-hoc-proxies)
+	(setq hop nil))
+      ;; Assure that the hops are in `tramp-default-proxies-alist'.
+      (unless minibuffer-completing-file-name
+	(tramp-add-hops vec)))
 
     ;; Unless `tramp-syntax' is `simplified', we need a method.
     (when (and (not (string-empty-p tramp-postfix-method-format))
@@ -2116,17 +2143,6 @@ In case a second asynchronous communication has been started, it is different
 from the default one."
   (and (tramp-file-name-p vec) (get-process (tramp-get-connection-name vec))))
 
-(defsubst tramp-get-connection-local-criteria (vec)
-  "Get connection-local criteria for VEC."
-  (append
-   '(:application tramp)
-   (when (tramp-file-name-method vec)
-     `(:protocol ,(substring-no-properties (tramp-file-name-method vec))))
-   (when (tramp-file-name-user-domain vec)
-     `(:user ,(substring-no-properties (tramp-file-name-user-domain vec))))
-   (when (tramp-file-name-host-port vec)
-     `(:machine ,(substring-no-properties (tramp-file-name-host-port vec))))))
-
 (defun tramp-set-connection-local-variables (vec)
   "Set connection-local variables in the connection buffer used for VEC.
 If connection-local variables are not supported by this Emacs
@@ -2145,7 +2161,7 @@ version, the function does nothing."
 
 (defsubst tramp-get-default-directory (buffer)
   "Return `default-directory' of BUFFER."
-  (buffer-local-value 'default-directory buffer))
+  (and (bufferp buffer) (buffer-local-value 'default-directory buffer)))
 
 ;;;###tramp-autoload
 (defsubst tramp-get-buffer-string (&optional buffer)
@@ -2439,7 +2455,6 @@ arguments to pass to the OPERATION."
 	  `(tramp-file-name-handler
 	    tramp-vc-file-name-handler
 	    tramp-completion-file-name-handler
-	    tramp-archive-file-name-handler
 	    tramp-crypt-file-name-handler
 	    cygwin-mount-name-hook-function
 	    cygwin-mount-map-drive-hook-function
@@ -2491,9 +2506,9 @@ Must be handled by the callers."
    ;; FILE resp DIRECTORY.
    ((or
      (memq operation
-	   '(access-file byte-compiler-base-file-name delete-directory
-	     delete-file diff-latest-backup-file directory-file-name
-	     directory-files directory-files-and-attributes dired-compress-file
+	   '(abbreviate-file-name access-file byte-compiler-base-file-name
+	     delete-directory delete-file diff-latest-backup-file
+	     directory-file-name directory-files directory-files-and-attributes
 	     dired-uncache file-acl file-accessible-directory-p file-attributes
 	     file-directory-p file-executable-p file-exists-p file-local-copy
 	     file-locked-p file-modes file-name-as-directory
@@ -2507,10 +2522,6 @@ Must be handled by the callers."
 	     make-lock-file-name set-file-acl set-file-modes
 	     set-file-selinux-context set-file-times substitute-in-file-name
 	     unhandled-file-name-directory unlock-file vc-registered
-	     ;; Emacs 28- only.
-	     make-directory-internal
-	     ;; Emacs 29+ only.
-	     abbreviate-file-name
 	     ;; Tramp internal magic file name function.
 	     tramp-set-file-uid-gid))
      (eq (alist-get operation tramp-file-name-for-operation-external) 'file))
@@ -2555,10 +2566,9 @@ Must be handled by the callers."
    ;; COMMAND.
    ((or
      (memq operation
-	   '(exec-path make-nearby-temp-file make-process process-file
-	     shell-command start-file-process temporary-file-directory
-	     ;; Emacs 29+ only.
-             list-system-processes memory-info process-attributes
+	   '(exec-path list-system-processes make-nearby-temp-file make-process
+	     memory-info process-attributes process-file shell-command
+	     start-file-process temporary-file-directory
              ;; Emacs 30+ only.
 	     file-group-gid file-user-uid))
      (eq (alist-get operation tramp-file-name-for-operation-external)
@@ -2822,8 +2832,6 @@ Falls back to normal file name handler if no Tramp file name handler exists."
     ;; might be an older, incompatible version active.  We try to
     ;; overload this.
     (let ((default-directory temporary-file-directory))
-      (when (bound-and-true-p tramp-archive-autoload)
-	(load "tramp-archive" 'noerror 'nomessage))
       (load "tramp" 'noerror 'nomessage)))
   (apply operation args)))
 
@@ -2874,8 +2882,7 @@ remote file names."
   (tramp-unload-file-name-handlers)
 
   ;; Add the handlers.  We do not add anything to the `operations'
-  ;; property of `tramp-file-name-handler',
-  ;; `tramp-archive-file-name-handler' and
+  ;; property of `tramp-file-name-handler' and
   ;; `tramp-crypt-file-name-handler', this shall be done by the
   ;; respective foreign handlers.
   (add-to-list 'file-name-handler-alist
@@ -2893,15 +2900,6 @@ remote file names."
   ;; Mark `operations' the handler is responsible for.
   (put #'tramp-completion-file-name-handler 'operations
        (mapcar #'car tramp-completion-file-name-handler-alist))
-
-  ;; After unloading, `tramp-archive-enabled' might not be defined.
-  (when (and (bound-and-true-p tramp-archive-enabled)
-             ;; Don't burp during boostrap when `tramp-loaddefs.el' isn't built.
-             (boundp 'tramp-archive-file-name-regexp))
-    (add-to-list 'file-name-handler-alist
-	         (cons tramp-archive-file-name-regexp
-		       #'tramp-archive-file-name-handler))
-    (put #'tramp-archive-file-name-handler 'safe-magic t))
 
   ;; If jka-compr or epa-file are already loaded, move them to the
   ;; front of `file-name-handler-alist'.
@@ -3030,7 +3028,7 @@ not in completion mode."
        ;; FILENAME could be like "~/".  We must expand this.
        (tramp-run-real-handler #'expand-file-name (list filename directory)))
       ((and (eq tramp-syntax 'simplified)
-            (string-match-p (rx (regexp tramp-postfix-host-regexp) eos) dir))
+            (string-suffix-p tramp-postfix-host-format dir))
        (concat dir filename))
       ((string-match-p
 	(rx (regexp tramp-prefix-regexp)
@@ -3180,7 +3178,7 @@ BODY is the backend specific code."
 		(tramp-make-tramp-file-name (tramp-dissect-hop-name hop))))
 
 	(let (tramp-default-user tramp-default-user-alist
-				 tramp-default-host tramp-default-host-alist)
+	      tramp-default-host tramp-default-host-alist)
 
 	  ;; Possible completion structures.
 	  (dolist (elt (tramp-completion-dissect-file-name fullname))
@@ -3380,7 +3378,7 @@ They are collected by `tramp-completion-dissect-file-name1'."
 		  (? (regexp tramp-port-regexp)))
 	   eol)
 	  1 2 3 nil)))
-    (tramp-compat-seq-keep
+    (seq-keep
      (lambda (structure)
        (tramp-completion-dissect-file-name1 structure internal-name))
      (list
@@ -3414,7 +3412,7 @@ remote host and localname (filename on remote host)."
 (defun tramp-get-completion-methods (partial-method &optional multi-hop)
   "Return all method completions for PARTIAL-METHOD.
 If MULTI-HOP is non-nil, return only multi-hop capable methods."
-  (tramp-compat-seq-keep
+  (seq-keep
    (lambda (method)
      (and method (string-prefix-p (or partial-method "") method)
 	  (or (not multi-hop)
@@ -3521,7 +3519,7 @@ This function is added always in `tramp-get-completion-function'
 for all methods.  Resulting data are derived from default settings."
   (and tramp-completion-use-auth-sources
        (seq-uniq
-	(tramp-compat-seq-keep
+	(seq-keep
 	 (lambda (x) `(,(plist-get x :user) ,(plist-get x :host)))
 	 (auth-source-search
 	  :port method :require '(:port) :max most-positive-fixnum)))))
@@ -3677,8 +3675,8 @@ Host is always \"localhost\"."
 Host is always \"localhost\"."
    (let (result
 	 (split
-	  (split-string (buffer-substring (point) (line-end-position)) ":")))
-     (when (member (user-login-name) (split-string (nth 3 split) "," 'omit))
+	  (string-split (buffer-substring (point) (line-end-position)) ":")))
+     (when (member (user-login-name) (string-split (nth 3 split) "," 'omit))
        (setq result (list (nth 0 split) "localhost")))
      (forward-line 1)
      result))
@@ -3687,11 +3685,11 @@ Host is always \"localhost\"."
   "Return a list of (user host) tuples allowed to access.
 User may be nil."
   (seq-uniq
-   (tramp-compat-seq-keep
+   (seq-keep
     (lambda (item)
       (and (assoc "machine" item)
 	   `(,(cdr (assoc "login" item)) ,(cdr (assoc "machine" item)))))
-    (tramp-compat-auth-source-netrc-parse-all filename))))
+    (auth-source-netrc-parse-all filename))))
 
 (defun tramp-parse-putty (registry-or-dirname)
   "Return a list of (user host) tuples allowed to access.
@@ -3800,7 +3798,7 @@ BODY is the backend specific code."
 	   (unless ,nosort
              (setq result (sort result #'string<)))
 	   (when (and (natnump ,count) (> ,count 0))
-	     (setq result (tramp-compat-ntake ,count result)))
+	     (setq result (ntake ,count result)))
 	   result)))))
 
 (defmacro tramp-skeleton-directory-files-and-attributes
@@ -3839,12 +3837,79 @@ BODY is the backend specific code."
 		   (sort result (lambda (x y) (string< (car x) (car y))))))
 
 	   (when (and (natnump ,count) (> ,count 0))
-	     (setq result (tramp-compat-ntake ,count result)))
+	     (setq result (ntake ,count result)))
 
 	   (or result
 	       ;; The scripts could fail, for example with huge file size.
 	       (tramp-handle-directory-files-and-attributes
 		,directory ,full ,match ,nosort ,id-format ,count)))))))
+
+(defmacro tramp-skeleton-expand-file-name (name &optional dir &rest body)
+  "Skeleton for `tramp-*-handle-expand-file-name'.
+BODY is the backend specific code."
+  (declare (indent 2) (debug t))
+  `(let ((dir ,dir)
+	 (name ,name))
+     ;; If DIR is not given, use `default-directory' or "/".
+     (setq dir (or dir default-directory "/"))
+     ;; Handle empty NAME.
+     (when (string-empty-p name)
+       (setq name "."))
+     ;; On MS Windows, some special file names are not returned properly
+     ;; by `file-name-absolute-p'.  If `tramp-syntax' is `simplified',
+     ;; there could be the false positive "/:".
+     (if (or (and (eq system-type 'windows-nt)
+		  (string-match-p
+		   (rx bol (| (: alpha ":") (: (literal (or null-device "")) eol)))
+		   name))
+	     (and (not (tramp-tramp-file-p name))
+		  (not (tramp-tramp-file-p dir))))
+	 (tramp-run-real-handler #'expand-file-name (list name dir))
+       ;; Unless NAME is absolute, concat DIR and NAME.
+       (unless (file-name-absolute-p name)
+	 (setq name (file-name-concat dir name)))
+       ;; Dissect NAME.
+       (with-parsed-tramp-file-name name nil
+	 ;; If connection is not established yet, run the real handler.
+	 (if (not (tramp-connectable-p v))
+	     (tramp-drop-volume-letter
+	      (tramp-run-real-handler #'expand-file-name (list name)))
+           ;; Tilde expansion shall be possible also for quoted localname.
+	   (when (string-prefix-p "~" (file-name-unquote localname))
+	     (setq localname (file-name-unquote localname)))
+	   ;; Use tilde for relative localname.
+	   (when (tramp-sh-file-name-handler-p v)
+	     (unless (string-match-p (rx bos (any "/~")) localname)
+	       (setq localname (concat "~/" localname))))
+
+	   ;; This does tilde expansion.
+	   ,@body
+
+	   ;; Tilde expansion is not possible.
+	   (when (and (not tramp-tolerate-tilde)
+		      (string-prefix-p "~" localname))
+	     (tramp-error v 'file-error "Cannot expand tilde in file `%s'" name))
+	   ;; Add leading "/" if needed.
+	   (unless (string-match-p (rx bos (any "/~")) localname)
+	     (setq localname (concat "/" localname)))
+	   ;; There might be a double slash, for example when "~/"
+	   ;; expands to "/".  Remove this.
+	   (while (string-match "//" localname)
+	     (setq localname (replace-match "/" t t localname)))
+	   ;; Do not keep "/..".
+	   (when (string-match-p (rx bos "/" (** 1 2 ".") eos) localname)
+	     (setq localname "/"))
+	   ;; Do normal `expand-file-name' (this does "/./" and "/../"),
+	   ;; unless there are tilde characters in file name.
+	   ;; `default-directory' is bound, because on Windows there
+	   ;; would be problems with UNC shares or Cygwin mounts.
+	   (let ((default-directory tramp-compat-temporary-file-directory))
+	     (tramp-make-tramp-file-name
+	      v (tramp-drop-volume-letter
+		 (if (string-prefix-p "~" localname)
+		     localname
+		   (tramp-run-real-handler
+		    #'expand-file-name (list localname)))))))))))
 
 (defcustom tramp-use-file-attributes t
   "Whether to use \"file-attributes\" connection property for check.
@@ -3882,14 +3947,15 @@ BODY is the backend specific code."
 	      ;; Examine `file-attributes' cache to see if request can
 	      ;; be satisfied without remote operation.
 	      ((and-let*
-		   (((tramp-file-property-p v localname "file-attributes"))
-		    (fa (tramp-get-file-property v localname "file-attributes"))
+		   ((fa (tramp-get-file-property v localname "file-attributes"))
 		    ((not (stringp (car fa)))))))
 	      ;; Symlink to a non-existing target counts as nil.
 	      ;; Protect against cyclic symbolic links.
 	      ((file-symlink-p ,filename)
 	       (ignore-errors
 		 (file-exists-p (file-truename ,filename))))
+	      ((tramp-file-property-p v localname "file-attributes")
+	       (and (tramp-get-file-property v localname "file-attributes") t))
 	      (t ,@body)))))))
 
 (defmacro tramp-skeleton-file-local-copy (filename &rest body)
@@ -3940,8 +4006,6 @@ BODY is the backend specific code."
 (defmacro tramp-skeleton-make-directory (dir &optional parents &rest body)
   "Skeleton for `tramp-*-handle-make-directory'.
 BODY is the backend specific code."
-  ;; Since Emacs 29.1, PARENTS isn't propagated to the handlers
-  ;; anymore.  And the return values are specified since then as well.
   (declare (indent 2) (debug t))
   `(let* ((dir (directory-file-name (expand-file-name ,dir)))
 	  (par (file-name-directory dir)))
@@ -3981,6 +4045,9 @@ that a stderr file is supported.  BODY is the backend specific code."
 	   (signal 'wrong-type-argument (list #'bufferp buffer)))
 	 (unless (or (consp command) (and ,null-command (null command)))
 	   (signal 'wrong-type-argument (list #'consp command)))
+	 (dolist (arg command)
+	   (unless (stringp arg)
+	     (signal 'wrong-type-argument (list #'stringp arg))))
 	 (unless (or (null coding)
 		     (and (symbolp coding) (memq coding coding-system-list))
 		     (and (consp coding)
@@ -4295,9 +4362,6 @@ BODY is the backend specific code."
   "Indicator, that not expandable tilde shall be tolerated.
 Let-bind it when necessary.")
 
-;; `directory-abbrev-apply' and `directory-abbrev-make-regexp' exists
-;; since Emacs 29.1.  Since this handler isn't called for older
-;; Emacs, it is save to invoke them via `tramp-compat-funcall'.
 (defun tramp-handle-abbreviate-file-name (filename)
   "Like `abbreviate-file-name' for Tramp files."
   (let* ((case-fold-search (file-name-case-insensitive-p filename))
@@ -4312,16 +4376,13 @@ Let-bind it when necessary.")
             (tramp-get-connection-property vec "~"))))
     (when home-dir
       (setq home-dir
-	    (tramp-compat-funcall 'directory-abbrev-apply
-	      (tramp-make-tramp-file-name vec home-dir))))
+	    (directory-abbrev-apply (tramp-make-tramp-file-name vec home-dir))))
     ;; If any elt of `directory-abbrev-alist' matches this name,
     ;; abbreviate accordingly.
-    (setq filename (tramp-compat-funcall 'directory-abbrev-apply filename))
+    (setq filename (directory-abbrev-apply filename))
     ;; Abbreviate home directory.
     (if (and home-dir
-             (string-match
-	      (tramp-compat-funcall 'directory-abbrev-make-regexp home-dir)
-              filename))
+             (string-match (directory-abbrev-make-regexp home-dir) filename))
         (tramp-make-tramp-file-name
 	 vec (concat "~" (substring filename (match-beginning 1))))
       (tramp-make-tramp-file-name (tramp-dissect-file-name filename)))))
@@ -4363,13 +4424,13 @@ Let-bind it when necessary.")
 	   "%s: Timeout %s second(s) accessing %s" string timeout filename)))
       (setq filename (file-truename filename))
       (if (file-exists-p filename)
-	  (unless
-	      (funcall
-	       (if (file-directory-p filename)
-		   #'file-accessible-directory-p #'file-readable-p)
-	       filename)
-	    (tramp-compat-permission-denied
-	     v (format "%s: Permission denied, %s" string filename)))
+	  (unless (funcall
+		   (if (file-directory-p filename)
+		       #'file-accessible-directory-p #'file-readable-p)
+		   filename)
+	    (tramp-error
+	     v 'permission-denied
+	     (format "%s: Permission denied, %s" string filename)))
 	(tramp-error
 	 v 'file-missing
 	 (format "%s: No such file or directory, %s" string filename))))))
@@ -4445,52 +4506,19 @@ Let-bind it when necessary.")
 
 (defun tramp-handle-expand-file-name (name &optional dir)
   "Like `expand-file-name' for Tramp files."
-  ;; If DIR is not given, use DEFAULT-DIRECTORY or "/".
-  (setq dir (or dir default-directory "/"))
-  ;; Handle empty NAME.
-  (when (string-empty-p name)
-    (setq name "."))
-  ;; Unless NAME is absolute, concat DIR and NAME.
-  (unless (file-name-absolute-p name)
-    (setq name (file-name-concat dir name)))
-  ;; If NAME is not a Tramp file, run the real handler.
-  (if (not (tramp-tramp-file-p name))
-      (tramp-run-real-handler #'expand-file-name (list name))
-    ;; Dissect NAME.
-    (with-parsed-tramp-file-name name nil
-      (unless (tramp-run-real-handler #'file-name-absolute-p (list localname))
-	(setq localname (concat "/" localname)))
-      ;; Tilde expansion shall be possible also for quoted localname.
-      (when (string-prefix-p "~" (file-name-unquote localname))
-	(setq localname (file-name-unquote localname)))
-      ;; Expand tilde.  Usually, the methods applying this handler do
-      ;; not support tilde expansion.  But users could declare a
-      ;; respective connection property.  (Bug#53847)
-      (when (string-match
-	     (rx bos "~" (group (* (not "/"))) (group (* nonl)) eos) localname)
-	(let ((uname (match-string 1 localname))
-	      (fname (match-string 2 localname))
-	      hname)
-	  (when (tramp-string-empty-or-nil-p uname)
-	    (setq uname user))
-	  (when (setq hname (tramp-get-home-directory v uname))
-	    (setq localname (concat hname fname)))))
-      ;; Tilde expansion is not possible.
-      (when (and (not tramp-tolerate-tilde)
-		 (string-prefix-p "~" localname))
-	(tramp-error v 'file-error "Cannot expand tilde in file `%s'" name))
-      ;; Do not keep "/..".
-      (when (string-match-p (rx bos "/" (** 1 2 ".") eos) localname)
-	(setq localname "/"))
-      ;; Do normal `expand-file-name' (this does "/./" and "/../").
-      ;; `default-directory' is bound, because on Windows there would
-      ;; be problems with UNC shares or Cygwin mounts.
-      (let ((default-directory tramp-compat-temporary-file-directory))
-	(tramp-make-tramp-file-name
-	 v (tramp-drop-volume-letter
-	    (if (string-prefix-p "~" localname)
-		localname
-	      (tramp-run-real-handler #'expand-file-name (list localname)))))))))
+  (tramp-skeleton-expand-file-name name dir
+    ;; Expand tilde.  Usually, the methods applying this handler do
+    ;; not support tilde expansion.  But users could declare a
+    ;; respective connection property.  (Bug#53847)
+    (when (string-match
+	   (rx bos "~" (group (* (not "/"))) (group (* nonl)) eos) localname)
+      (let ((uname (match-string 1 localname))
+	    (fname (match-string 2 localname))
+	    hname)
+	(when (tramp-string-empty-or-nil-p uname)
+	  (setq uname user))
+	(when (setq hname (tramp-get-home-directory v uname))
+	  (setq localname (concat hname fname)))))))
 
 (defun tramp-handle-file-accessible-directory-p (filename)
   "Like `file-accessible-directory-p' for Tramp files."
@@ -4569,8 +4597,8 @@ Let-bind it when necessary.")
   "Like `file-name-case-insensitive-p' for Tramp files."
   ;; We make it a connection property, assuming that all file systems
   ;; on the remote host behave similar.  This might be wrong for
-  ;; mounted NFS directories or SMB/AFP shares; such more granular
-  ;; tests will be added in case they are needed.
+  ;; mounted NFS directories or SMB shares; such more granular tests
+  ;; will be added in case they are needed.
   (setq filename (expand-file-name filename))
   (with-parsed-tramp-file-name filename nil
     (or ;; Maybe there is a default value.
@@ -4636,7 +4664,7 @@ Let-bind it when necessary.")
 	   (and
 	    completion-ignored-extensions
 	    (string-match-p
-	     (rx (regexp (regexp-opt completion-ignored-extensions)) eos) x)
+	     (rx-to-string `(: (| ,@completion-ignored-extensions) eos)) x)
 	    ;; We remember the hit.
 	    (push x hits-ignored-extensions))))))
      ;; No match.  So we try again for ignored files.
@@ -5096,8 +5124,11 @@ It is not guaranteed, that all process attributes as described in
          (connection-local-criteria-for-default-directory))
         ;; (pop-to-buffer (current-buffer))
         (when (zerop
-               (apply
-                #'process-file "ps" nil t nil tramp-process-attributes-ps-args))
+	       (let ((process-environment
+		      (cons "COLUMNS=4096" process-environment)))
+		 (apply
+                  #'process-file
+		  "ps" nil t nil tramp-process-attributes-ps-args)))
           (let (result res)
             (goto-char (point-min))
             (while (not (eobp))
@@ -5310,7 +5341,7 @@ multi-hop capable.")
 	      (item vec))
     (let (signal-hook-function changed)
       (dolist
-	  (proxy (reverse (split-string hops tramp-postfix-hop-regexp 'omit)))
+	  (proxy (reverse (string-split hops tramp-postfix-hop-format 'omit)))
 	(let* ((host-port (tramp-file-name-host-port item))
 	       (host-port (and (stringp host-port)
 			       (rx bol (literal host-port) eol)))
@@ -5448,8 +5479,7 @@ a connection-local variable."
     ;; Merge both spec lists.  Remove duplicate entries.
     (while spec-list
       (unless (member (car spec-list) extra-spec-list)
-	(setq extra-spec-list
-	      (append (tramp-compat-take 2 spec-list) extra-spec-list)))
+	(setq extra-spec-list (append (take 2 spec-list) extra-spec-list)))
       (setq spec-list (cddr spec-list)))
     (setq spec (apply #'format-spec-make extra-spec-list))
     ;; Expand format spec.
@@ -5613,17 +5643,12 @@ processes."
 		(tramp-compat-make-temp-name))))
 	   (options
 	    (when sh-file-name-handler-p
-	      (tramp-compat-funcall 'tramp-ssh-controlmaster-options v)))
+	      (tramp-compat-funcall 'tramp-ssh-or-plink-options v)))
 	   (device
 	    (when adb-file-name-handler-p
 	      (tramp-compat-funcall 'tramp-adb-get-device v)))
            (pta (unless (eq connection-type 'pipe) "-t"))
 	   login-args p)
-
-      ;; Command could be too long, for example due to a longish PATH.
-      (when (and sh-file-name-handler-p
-		 (length> (string-join command) (tramp-get-remote-pipe-buf v)))
-	(signal 'error (cons "Command too long:" command)))
 
       (setq
        ;; Replace `login-args' place holders.  Split ControlMaster
@@ -5633,7 +5658,7 @@ processes."
 	(flatten-tree (tramp-get-method-parameter v 'tramp-async-args))
 	(flatten-tree
 	 (mapcar
-	  (lambda (x) (split-string x " "))
+	  (lambda (x) (string-split x " "))
 	  (tramp-expand-args
 	   v 'tramp-login-args nil
 	   ?h (or host "") ?u (or user "") ?p (or port "")
@@ -5645,12 +5670,8 @@ processes."
 	  :name name :buffer buffer
 	  :command (append `(,login-program) login-args command)
 	  :coding coding :noquery noquery :connection-type connection-type
+	  :filter filter
 	  :sentinel (or sentinel #'ignore) :stderr stderr))
-      ;; Set filter.  Prior Emacs 29.1, it doesn't work reliably to
-      ;; provide it as `make-process' argument when filter is t.  See
-      ;; Bug#51177.
-      (when filter
-	(set-process-filter p filter))
       (tramp-post-process-creation p v)
       ;; Query flag is overwritten in `tramp-post-process-creation',
       ;; so we reset it.
@@ -6465,12 +6486,11 @@ Mostly useful to protect BODY from being interrupted by timers."
 	     ,@body)
 	 (tramp-flush-connection-property ,proc "locked")))))
 
-(defun tramp-accept-process-output (proc &optional _timeout)
+(defun tramp-accept-process-output (proc)
   "Like `accept-process-output' for Tramp processes.
 This is needed in order to hide `last-coding-system-used', which is set
 for process communication also.
 If the user quits via `C-g', it is propagated up to `tramp-file-name-handler'."
-  (declare (advertised-calling-convention (proc) "29.2"))
   ;; There could be other processes which use the same socket for
   ;; communication.  This could block the output for the current
   ;; process.  Read such output first.  (Bug#61350)
@@ -6557,15 +6577,17 @@ Expects the output of PROC to be sent to the current buffer.  Returns
 the string that matched, or nil.  Waits indefinitely if TIMEOUT is
 nil."
   (let ((found (tramp-check-for-regexp proc regexp)))
-    (with-tramp-timeout (timeout)
-      (while (not found)
-	;; This is needed to yield the CPU, otherwise we'll see 100% CPU load.
-	(sit-for 0 'nodisp)
-	(tramp-accept-process-output proc)
-	(unless (process-live-p proc)
-	  (tramp-error-with-buffer
-	   nil proc 'remote-file-error "Process has died"))
-	(setq found (tramp-check-for-regexp proc regexp))))
+    (with-tramp-suspended-timers
+      (with-tramp-timeout (timeout)
+	(while (not found)
+	  ;; This is needed to yield the CPU, otherwise we'll see 100%
+	  ;; CPU load.
+	  (sit-for 0 'nodisp)
+	  (tramp-accept-process-output proc)
+	  (unless (process-live-p proc)
+	    (tramp-error-with-buffer
+	     nil proc 'remote-file-error "Process has died"))
+	  (setq found (tramp-check-for-regexp proc regexp)))))
     ;; The process could have timed out, for example due to session
     ;; timeout of sudo.  The process buffer does not exist any longer then.
     (ignore-errors
@@ -6603,8 +6625,7 @@ the remote host use line-endings as defined in the variable
       ;; narrowing might be in effect.
       (let ((inhibit-read-only t)) (delete-region (point-min) (point-max)))
       ;; Replace "\n" by `tramp-rsh-end-of-line'.
-      (setq string
-	    (string-join (split-string string "\n") tramp-rsh-end-of-line))
+      (setq string (string-replace "\n" tramp-rsh-end-of-line string))
       (unless (or (string-empty-p string)
 		  (string-equal (substring string -1) tramp-rsh-end-of-line))
 	(setq string (concat string tramp-rsh-end-of-line)))
@@ -6952,13 +6973,14 @@ to cache the result.  Return the modified ATTR."
 	       ;; Convert directory indication bit.
 	       (when (string-prefix-p "d" (nth 8 attr))
 		 (setcar attr t))
-	       ;; Convert symlink from `tramp-do-file-attributes-with-stat'.
+	       ;; Convert symlink from `tramp-do-file-attributes-with-stat'
+	       ;; and `tramp-sudoedit-handle-file-attributes'.
 	       ;; Decode also multibyte string.
 	       (when (consp (car attr))
 		 (setcar attr
 			 (and (stringp (caar attr))
 			      (string-match
-			       (rx (+ nonl) " -> " nonl (group (+ nonl)) nonl)
+			       (rx bos (+ nonl) " -> " (group (+ nonl)) eos)
 			       (caar attr))
 			      (decode-coding-string
 			       (match-string 1 (caar attr)) 'utf-8))))
@@ -6999,13 +7021,13 @@ to cache the result.  Return the modified ATTR."
 	       (when (stringp (nth 12 attr))
 		 (tramp-set-file-property
 		  ,vec ,localname  "file-selinux-context"
-		  (split-string (nth 12 attr) ":" 'omit)))
+		  (string-split (nth 12 attr) ":" 'omit)))
 	       ;; Remove optional entries.
 	       (setcdr (nthcdr 11 attr) nil)
 	       attr)))))
 
      ;; Return normalized result.
-     (append (tramp-compat-take 2 result)
+     (append (take 2 result)
 	     (if (eq ,id-format 'string)
 		 (list (car (nth 2 result)) (car (nth 3 result)))
 	       (list (cdr (nth 2 result)) (cdr (nth 3 result))))
@@ -7248,13 +7270,11 @@ might have improper values."
 	  (mapcar #'car tramp-connection-local-default-system-variables))))
     `(let* ((default-directory tramp-compat-temporary-file-directory)
 	    (temporary-file-directory tramp-compat-temporary-file-directory)
-	    (process-environment (copy-sequence process-environment))
             ,@bindings)
-       (setenv "TERM" tramp-terminal-type)
-       (setenv "PROMPT_COMMAND")
-       (setenv "PS1" tramp-initial-end-of-output)
-       (setenv "INSIDE_EMACS" (tramp-inside-emacs))
-       ,@body)))
+       (with-environment-variables
+	   (("TERM" tramp-terminal-type) ("PROMPT_COMMAND")
+	    ("PS1" tramp-initial-end-of-output) ("INSIDE_EMACS" (tramp-inside-emacs)))
+	 ,@body))))
 
 (defun tramp-start-process (vec name buffer program &rest args)
   "Call `start-process' on the local host.
@@ -7584,13 +7604,11 @@ SIGCODE may be an integer, or a symbol whose name is a signal name."
             vec (format "\\kill -%s %d" sigcode pid))
           0 -1))))
 
-;; `signal-process-functions' exists since Emacs 29.1.
-(when (boundp 'signal-process-functions)
-  (add-hook 'signal-process-functions #'tramp-signal-process)
-  (add-hook
-   'tramp-unload-hook
-   (lambda ()
-     (remove-hook 'signal-process-functions #'tramp-signal-process))))
+(add-hook 'signal-process-functions #'tramp-signal-process)
+(add-hook
+ 'tramp-unload-hook
+ (lambda ()
+   (remove-hook 'signal-process-functions #'tramp-signal-process)))
 
 (defun tramp-get-remote-null-device (vec)
   "Return null device on the remote host identified by VEC.
@@ -7600,6 +7618,13 @@ If VEC is `tramp-null-hop', return local null device."
     (with-tramp-connection-property vec "null-device"
       (let ((default-directory (tramp-make-tramp-file-name vec)))
         (null-device)))))
+
+;; Emacs <= 31 has this function in the `after-init-hook'.
+(add-hook
+ 'tramp-unload-hook
+ (lambda ()
+   (remove-hook
+    'after-init-hook 'tramp-register-archive-autoload-file-name-handler)))
 
 ;; Checklist for `tramp-unload-hook'
 ;; - Unload all `tramp-*' packages

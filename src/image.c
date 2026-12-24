@@ -391,6 +391,7 @@ cr_put_image_to_cr_data (struct image *img)
   if (surface)
     {
       pattern = cairo_pattern_create_for_surface (surface);
+
       if (img->cr_data)
 	{
 	  cairo_matrix_t matrix;
@@ -400,10 +401,42 @@ cr_put_image_to_cr_data (struct image *img)
             (pattern, cairo_pattern_get_filter (img->cr_data));
 	  cairo_pattern_destroy (img->cr_data);
 	}
+
       cairo_surface_destroy (surface);
+      surface = NULL;
+    }
+
+  bool is_canvas = EQ (image_spec_value (img->spec, QCtype, NULL), Qcanvas);
+
+  if (pattern && !is_canvas)
+    {
+      cairo_pattern_get_surface (pattern, &surface);
+
+      /* Allocate a new surface and paint this pattern on it.
+
+	 This is used as a rendering optimization for `x_cr_draw_image'
+	 and `pgtk_cr_draw_image', because in Cairo drawing surfaces is
+	 much faster than drawing patterns.  */
+
+      cairo_format_t format = cairo_image_surface_get_format (surface);
+
+      surface = cairo_surface_create_similar_image (surface, format,
+						    img->width, img->height);
+
+      cairo_t *cr = cairo_create (surface);
+
+      cairo_set_source (cr, pattern);
+      cairo_paint (cr);
+      cairo_destroy (cr);
+    }
+
+  if (img->cr_surface)
+    {
+      cairo_surface_destroy (img->cr_surface);
     }
 
   img->cr_data = pattern;
+  img->cr_surface = surface;
 }
 
 #endif	/* USE_CAIRO */
@@ -568,7 +601,8 @@ x_bitmap_stipple (struct frame *f, Pixmap pixmap)
 ptrdiff_t
 image_bitmap_pixmap (struct frame *f, ptrdiff_t id)
 {
-  /* HAVE_NTGUI needs the explicit cast here.  */
+  /* HAVE_NTGUI needs the explicit cast here because .pixmap is a handle,
+     i.e., a pointer to a struct (see w32gui.h), not an integer.  */
   return (ptrdiff_t) FRAME_DISPLAY_INFO (f)->bitmaps[id - 1].pixmap;
 }
 #endif
@@ -2417,6 +2451,12 @@ image_clear_image_1 (struct frame *f, struct image *img, int flags)
       cairo_pattern_destroy (img->cr_data);
       img->cr_data = NULL;
     }
+
+  if (img->cr_surface)
+    {
+      cairo_surface_destroy (img->cr_surface);
+      img->cr_surface = NULL;
+    }
 #endif	/* USE_CAIRO */
 #ifdef HAVE_MACGUI
   if (img->cg_image)
@@ -2800,23 +2840,23 @@ image_size_in_bytes (struct image *img)
 #if defined USE_CAIRO || defined HAVE_MACGUI
   Emacs_Pixmap pm = img->pixmap;
   if (pm)
-    size += pm->height * pm->bytes_per_line;
+    size += pm->height * (ptrdiff_t) {pm->bytes_per_line};
   Emacs_Pixmap msk = img->mask;
   if (msk)
-    size += msk->height * msk->bytes_per_line;
+    size += msk->height * (ptrdiff_t) {msk->bytes_per_line};
 
 #elif defined HAVE_X_WINDOWS || defined HAVE_ANDROID
   /* Use a nominal depth of 24 and a bpp of 32 for pixmap and 1 bpp
      for mask, to avoid having to query the server. */
   if (img->pixmap != NO_PIXMAP)
-    size += img->width * img->height * 4;
+    size += img->width * (ptrdiff_t) {img->height} * 4;
   if (img->mask != NO_PIXMAP)
-    size += img->width * img->height / 8;
+    size += img->width * (ptrdiff_t) {img->height} / 8;
 
   if (img->ximg && img->ximg->data)
-    size += img->ximg->bytes_per_line * img->ximg->height;
+    size += img->ximg->bytes_per_line * (ptrdiff_t) {img->ximg->height};
   if (img->mask_img && img->mask_img->data)
-    size += img->mask_img->bytes_per_line * img->mask_img->height;
+    size += img->mask_img->bytes_per_line * (ptrdiff_t) {img->mask_img->height};
 
 #elif defined HAVE_NS
   if (img->pixmap)
@@ -4503,16 +4543,16 @@ image_create_x_image_and_pixmap_1 (struct frame *f, int width, int height, int d
       /* bmiColors is a variable-length array declared by w32api
 	 headers as bmiColors[1], which triggers a warning under
 	 -Warray-bounds; shut that up.  */
-#     if GNUC_PREREQ (4, 4, 0)
-#      pragma GCC push_options
+#     if GNUC_PREREQ (4, 6, 0)
+#      pragma GCC diagnostic push
 #      pragma GCC diagnostic ignored "-Warray-bounds"
 #     endif
       (*pimg)->info.bmiColors[1].rgbBlue = 255;
       (*pimg)->info.bmiColors[1].rgbGreen = 255;
       (*pimg)->info.bmiColors[1].rgbRed = 255;
       (*pimg)->info.bmiColors[1].rgbReserved = 0;
-#     if GNUC_PREREQ (4, 4, 0)
-#      pragma GCC pop_options
+#     if GNUC_PREREQ (4, 6, 0)
+#      pragma GCC diagnostic pop
 #     endif
     }
 
@@ -6972,7 +7012,7 @@ canvas_free_unused (void)
 static void
 canvas_apply_data (struct canvas *c, struct image_keyword *fmt)
 {
-  ptrdiff_t expected_size = (ptrdiff_t) c->width * c->height;
+  ptrdiff_t expected_size = (ptrdiff_t) {c->width} * c->height;
 
   Lisp_Object data = fmt[CANVAS_DATA].value;
   Lisp_Object file = fmt[CANVAS_FILE].value;
@@ -7011,12 +7051,19 @@ canvas_apply_data (struct canvas *c, struct image_keyword *fmt)
       for (ptrdiff_t i = 0; i < expected_size; ++i)
 	{
           Lisp_Object pixel = AREF (data, i);
-	  if (!FIXNUMP (pixel))
+	  uint32_t pix;
+	  intmax_t bigpix;
+	  if (FIXNUMP (pixel)
+	      ? ckd_add (&pix, XFIXNUM (pixel), 0)
+	      : (UINT32_MAX <= MOST_POSITIVE_FIXNUM || !BIGNUMP (pixel)
+		 || ! (bigpix = bignum_to_intmax (pixel))
+		 || ckd_add (&pix, bigpix, 0)))
 	    {
-	      image_error ("Expected fixnum in the canvas :data vector");
+	      image_error ("Expected 0 <= datum < 2**32 "
+			   "in the canvas :data vector");
 	      return;
 	    }
-	  c->data[i] = (uint32_t) XFIXNUM (pixel);
+	  c->data[i] = pix;
 	}
     }
   else if (STRINGP (file)) /* Binary file with ARGB32 data.  */

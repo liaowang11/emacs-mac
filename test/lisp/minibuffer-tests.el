@@ -617,6 +617,26 @@
          (execute-kbd-macro (kbd "ch TAB"))
          (should (equal (car messages) "Sole completion")))))))
 
+(ert-deftest completion-tab-with-completions-visible-bug81578 ()
+  "TAB doesn't scroll *Completions* if it completes or cycles completions."
+  ;; The scrolling behavior can only be triggered when *Completions* is
+  ;; displayed.
+  (let ((completion-auto-help 'always))
+    ;; If TAB does completion, it doesn't scroll.
+    (with-minibuffer-setup
+        (read-file-name "Prompt: "
+                        (expand-file-name "lisp/" (ert-resource-directory)))
+      ;; Use a single keyboard macro so the scrolling *could* trigger.
+      (execute-kbd-macro (kbd "TAB TAB"))
+      (should (string-suffix-p "lisp/cedet/semantic-utest" (minibuffer-contents))))
+    ;; If TAB cycles through completions, it doesn't scroll.
+    (let ((completion-cycle-threshold t))
+      (completing-read-with-minibuffer-setup
+          '("aa" "ab")
+        ;; The final C-a deactivates the transient keymap.
+        (execute-kbd-macro (kbd "TAB TAB TAB C-a"))
+        (should (equal (minibuffer-contents) "ab"))))))
+
 (ert-deftest completion-auto-select-test ()
   (let ((completion-auto-select t))
     (completing-read-with-minibuffer-setup
@@ -1227,13 +1247,13 @@ buffer), from functions defined by `ert-deftest.'"
     ;; completion-in-region-mode, since they both dismiss *Completions*
     ;; while leaving completion-in-region-mode still active.
     (execute-kbd-macro (kbd "M-<down>"))
-    (should (equal (completion--selected-candidate) "test:a"))
+    (should (equal (completion-selected-candidate) "test:a"))
     (execute-kbd-macro (kbd "C-u RET"))
     (should (equal (buffer-string) "test:a"))
     (delete-char -1)
     (completion-help-at-point)
     (execute-kbd-macro (kbd "M-<down> M-<down>"))
-    (should (equal (completion--selected-candidate) "test:b"))
+    (should (equal (completion-selected-candidate) "test:b"))
     (execute-kbd-macro (kbd "RET"))
     (should (equal (buffer-string) "test:b"))))
 

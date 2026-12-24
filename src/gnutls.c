@@ -715,8 +715,8 @@ emacs_gnutls_handshake (struct Lisp_Process *proc)
 	 in.  For an Emacs process socket, infd and outfd are the
 	 same but we use this two-argument version for clarity.  */
       gnutls_transport_set_ptr2 (state,
-				 (void *) (intptr_t) proc->infd,
-				 (void *) (intptr_t) proc->outfd);
+				 (void *) (intptr_t) {proc->infd},
+				 (void *) (intptr_t) {proc->outfd});
       if (proc->is_non_blocking_client)
 	gnutls_transport_set_errno_function (state,
 					     emacs_gnutls_nonblock_errno);
@@ -2324,6 +2324,8 @@ This function may also return `gnutls-e-again', or
   CHECK_PROCESS (proc);
 
   state = XPROCESS (proc)->gnutls_state;
+  if (!state || !XPROCESS (proc)->gnutls_p)
+    return gnutls_make_error (GNUTLS_E_INVALID_SESSION);
 
   if (XPROCESS (proc)->gnutls_certificates)
     gnutls_deinit_certificates (XPROCESS (proc));

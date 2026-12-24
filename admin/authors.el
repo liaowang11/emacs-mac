@@ -133,6 +133,7 @@ files.")
     ("Ian Dunn" "^Ian D\\>")
     ;; lisp/org/ChangeLog.1 2010-11-11.
     ("Ignacio Casso" "ignacio\\.decasso@imdea\\.org" "ignaciocasso@hotmail\\.com")
+    ("Iris Kroft" "coldsideofyourpillow@disroot\\.org")
     (nil "immerrr")
     (nil "aaa bbb")
     (nil "Code Extracted") ; lisp/newcomment.el's "Author:" header
@@ -209,6 +210,8 @@ files.")
     ("Michael R. Cook" "Michael Cook")
     ("Michael Sperber" "Mike Sperber" "Michael Sperber \\[Mr\\. Preprocessor\\]")
     ("Michalis V" "^mvar")
+    ("Michał Krzywkowski" "Michal Krzywkowski")
+    ("Michał Nazarewicz" "Michal Nazarewicz")
     ("Miha Rihtaršič" "Miha Rihtarsic" "miha@kamnitnik\\.top" "miha")
     (nil "mikpom" "mikpom@mikpom\\.ru")
     ("Mikio Nakajima" "Nakajima Mikio")
@@ -318,6 +321,7 @@ files.")
     ("Yuhei Kikuchi" "8\\.slashes@gmail\\.com")
     ("Yuzhana Ego" "YugaEgo" "yet@ego\\.team")
     ("Yutaka NIIBE" "NIIBE Yutaka")
+    ("Zi Ye" "Alexius\\.Ye@outlook\\.com")
     (nil "stardiviner")
     (nil "lin\\.sun")
     ("Nitish Chinta" "nitishch")
@@ -2236,6 +2240,7 @@ and changed by AUTHOR."
 	    (cons (list author wrote-list cowrote-list changed-list)
 		  authors-author-list)))))
 
+;;;###autoload
 (defun authors (root &optional nologupdate)
   "Extract author information from change logs and Lisp source files.
 ROOT is the root directory under which to find the files.

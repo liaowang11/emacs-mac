@@ -4646,7 +4646,10 @@ compute_display_string_end (ptrdiff_t charpos, struct bidi_string_data *string,
   /* Look forward for the first character where the `display' property
      changes.  */
   if (OVERLAYP (overlay))
-    return OVERLAY_END (overlay);
+    {
+      ptrdiff_t ovendpos = OVERLAY_END (overlay);
+      return clip_to_bounds (BEGV, ovendpos, ZV);
+    }
 
   /* next-char-property-change doesn't support window OBJECTs.  */
   if (WINDOWP (object))
@@ -6143,6 +6146,11 @@ handle_single_display_spec (struct it *it, Lisp_Object spec, Lisp_Object object,
       spec = XCDR (spec);
     }
 
+  /* Unconditionally disable evaluation of forms in 'display' properties
+     if the current buffer requests that.  */
+  if (enable_eval_p && current_buffer->text->disable_display_forms)
+    enable_eval_p = false;
+
   if (!NILP (form) && !EQ (form, Qt) && !enable_eval_p)
     form = Qnil;
   if (!NILP (form) && !EQ (form, Qt))
@@ -7578,9 +7586,12 @@ back_to_previous_line_start (struct it *it)
   ptrdiff_t cp = IT_CHARPOS (*it), bp = IT_BYTEPOS (*it);
 
   dec_both (&cp, &bp);
+  /* A truncated line occupies one screen line.  Find its real start,
+     rather than stopping inside it at the long-line search limit.  */
   SET_WITH_NARROWED_BEGV (it, IT_CHARPOS (*it),
 			  find_newline_no_quit (cp, bp, -1, &IT_BYTEPOS (*it)),
-			  get_small_narrowing_begv (it->w, IT_CHARPOS (*it)));
+			  it->line_wrap == TRUNCATE ? BEGV
+			  : get_small_narrowing_begv (it->w, IT_CHARPOS (*it)));
 }
 
 /* Find in the current buffer the first display or overlay string
@@ -12158,32 +12169,40 @@ screen line that includes TO to the returned height of the text.  */)
   return value;
 }
 
-DEFUN ("buffer-text-pixel-size", Fbuffer_text_pixel_size, Sbuffer_text_pixel_size, 0, 4, 0,
+DEFUN ("buffer-text-pixel-size", Fbuffer_text_pixel_size, Sbuffer_text_pixel_size, 0, 6, 0,
        doc: /* Return the dimensions of whole text of BUFFER-OR-NAME in WINDOW.
-BUFFER-OR-NAME must specify a live buffer or the name of a live buffer
+BUFFER-OR-NAME must specify a live buffer or the name of a live buffer,
 and defaults to the current buffer.  WINDOW must be a live window and
 defaults to the selected one.  The return value is a cons of the maximum
 pixel-width of any text line and the pixel-height of all the text lines
 of the buffer specified by BUFFER-OR-NAME.
 
-The optional arguments X-LIMIT and Y-LIMIT have the same meaning as with
-`window-text-pixel-size'.
+The optional arguments X-LIMIT, Y-LIMIT, FROM and TO, have the same
+meaning as with `window-text-pixel-size'.
 
 Do not use this function if the buffer specified by BUFFER-OR-NAME is
 already displayed in WINDOW.  `window-text-pixel-size' is cheaper in
 that case because it does not have to temporarily show that buffer in
 WINDOW.  */)
   (Lisp_Object buffer_or_name, Lisp_Object window, Lisp_Object x_limit,
-   Lisp_Object y_limit)
+   Lisp_Object y_limit, Lisp_Object from, Lisp_Object to)
 {
   struct window *w = decode_live_window (window);
-  struct buffer *b = (NILP (buffer_or_name)
-		      ? current_buffer
-		      : XBUFFER (Fget_buffer (buffer_or_name)));
+  struct buffer *b;
   Lisp_Object buffer, value;
   specpdl_ref count = SPECPDL_INDEX ();
 
-  XSETBUFFER (buffer, b);
+  if (NILP (buffer_or_name))
+    buffer = Fcurrent_buffer ();
+  else
+    {
+      buffer = Fget_buffer (buffer_or_name);
+      if (NILP (buffer))
+	nsberror (buffer_or_name);
+    }
+  b = XBUFFER (buffer);
+  if (!BUFFER_LIVE_P (b))
+    error ("Selecting deleted buffer");
 
   /* The unwind form of with_echo_area_buffer is what we need here to
      make WINDOW temporarily show our buffer.  */
@@ -12202,7 +12221,7 @@ WINDOW.  */)
       set_marker_both (w->old_pointm, buffer, BEG, BEG_BYTE);
     }
 
-  value = window_text_pixel_size (window, Qnil, Qnil, x_limit, y_limit, Qnil,
+  value = window_text_pixel_size (window, from, to, x_limit, y_limit, Qnil,
 				  Qnil);
 
   unbind_to (count, Qnil);
@@ -14047,10 +14066,17 @@ unwind_format_mode_line (Lisp_Object vector)
 
 	      current_buffer = XBUFFER (buffer);
 	      set_point_from_marker (AREF (vector, 11));
-	      ASET (vector, 11, Qnil);
 	      current_buffer = cb;
 	    }
 	}
+    }
+
+  /* Unchain the marker so that it does not slow down insertions and
+     deletions in its buffer until the next garbage collection.  */
+  if (MARKERP (AREF (vector, 11)))
+    {
+      unchain_marker (XMARKER (AREF (vector, 11)));
+      ASET (vector, 11, Qnil);
     }
 
   if (!NILP (AREF (vector, 6)))
@@ -19293,6 +19319,15 @@ run_window_scroll_functions (Lisp_Object window, struct text_pos startp)
       SET_TEXT_POS_FROM_MARKER (startp, w->start);
       /* In case the hook functions switch buffers.  */
       set_buffer_internal (XBUFFER (w->contents));
+      /* In case the hook functions changed the narrowing.  */
+      if (CHARPOS (startp) < BEGV || CHARPOS (startp) > ZV)
+	{
+	  ptrdiff_t cpos = CHARPOS (startp), bpos = BYTEPOS (startp);
+	  cpos = clip_to_bounds (BEGV, cpos, ZV);
+	  bpos = clip_to_bounds (BEGV_BYTE, bpos, ZV_BYTE);
+	  SET_TEXT_POS (startp, cpos, bpos);
+	  SET_MARKER_FROM_TEXT_POS (w->start, startp);
+	}
     }
 
   return startp;
@@ -19541,6 +19576,11 @@ try_scrolling (Lisp_Object window, bool just_this_one_p,
 
 	  if (dy > 0)
 	    scroll_down_p = true;
+	}
+      else if (scroll_margin_y < 0)
+	{
+	  /* A tall row (like tall image?) at window's bottom.  */
+	  scroll_down_p = true;
 	}
     }
 
@@ -20592,6 +20632,7 @@ redisplay_window (Lisp_Object window, bool just_this_one_p)
      value.  */
   /* Really select the buffer, for the sake of buffer-local
      variables.  */
+  record_unwind_current_buffer ();
   set_buffer_internal_1 (XBUFFER (w->contents));
 
   current_matrix_up_to_date_p
@@ -21914,6 +21955,18 @@ try_window_reusing_current_matrix (struct window *w)
 	 text.  Note that it.vpos == 0 if or if not there is a
          header-line; it's not the same as the MATRIX_ROW_VPOS!  */
       start_display (&it, w, new_start);
+
+      /* After skipping invisible text, we might reach the end position
+	 of the first row before displaying strings or a display-table
+	 entry belonging to that row.  This can happen, for example,
+	 when window-start is in invisible text that is immediately
+	 followed by an overlay string with an embedded newline Buffer
+	 positions cannot reliably identify a reusable row in that case,
+	 so we cannot use this method.  (Bug#82054).  */
+      if (IT_CHARPOS (it) > CHARPOS (start)
+	  && IT_CHARPOS (it) >= CHARPOS (start_row->end.pos))
+	return false;
+
       w->cursor.vpos = -1;
       last_text_row = last_reused_text_row = NULL;
 
@@ -29576,16 +29629,7 @@ decode_mode_spec (struct window *w, register int c, int field_width,
 	}
 
     case 'e':
-#if !defined SYSTEM_MALLOC
-      {
-	if (NILP (Vmemory_full))
-	  return "";
-	else
-	  return "!MEM FULL! ";
-      }
-#else
-      return "";
-#endif
+      return !NILP (Vmemory_full) ? "!MEM FULL! " : "";
 
     case 'F':
       /* %F displays the frame name.  */
@@ -34209,15 +34253,17 @@ gui_produce_glyphs (struct it *it)
 	  int leftmost, rightmost, lowest, highest;
 	  int lbearing, rbearing;
 	  int i, width, ascent, descent;
-	  int c;
+	  int c = '\t';	/* See Bug#8512.  */
 	  unsigned char2b;
 	  struct font_metrics *pcm;
 	  ptrdiff_t pos;
 
-	  eassume (0 < glyph_len); /* See Bug#8512.  */
-	  do
-	    c = COMPOSITION_GLYPH (cmp, glyph_len - 1);
-	  while (c == '\t' && 0 < --glyph_len);
+	  if (glyph_len > 0)
+	    {
+	      do
+		c = COMPOSITION_GLYPH (cmp, glyph_len - 1);
+	      while (c == '\t' && 0 < --glyph_len);
+	    }
 
 	  bool right_padded = glyph_len < cmp->glyph_len;
 	  for (i = 0; i < glyph_len; i++)
@@ -34483,6 +34529,9 @@ gui_produce_glyphs (struct it *it)
       if (it->descent < 0)
 	it->descent = 0;
 
+      /* If the composition yields zero glyphs, produce the same effect
+         as an empty 'display' string: hide the buffer positions and
+         show nothing in their stead.  */
       if (it->glyph_row && cmp->glyph_len > 0)
 	append_composite_glyph (it);
     }
@@ -37029,9 +37078,10 @@ note_fringe_highlight (struct frame *f, Lisp_Object window, int x, int y,
     sym = Qright_fringe_help;
 
   /* Translate windows coordinates into a vertical window position.  */
-  int hpos, vpos, area;
+  int hpos = -1, vpos = -1, area;
   struct window *w = XWINDOW (window);
-  if (x_y_to_hpos_vpos (w, x, y, &hpos, &vpos, 0, 0, &area) == NULL)
+  x_y_to_hpos_vpos (w, x, y, &hpos, &vpos, 0, 0, &area);
+  if (vpos == -1)
     return;	/* not all glyph rows between 0 and Y are enabled */
 
   /* Don't access the TEXT_AREA of a row that does not display text,
@@ -39357,6 +39407,24 @@ baseline.  The default value is 1.  */);
   underline_minimum_offset = 1;
   DEFSYM (Qunderline_minimum_offset, "underline-minimum-offset");
 
+  DEFVAR_BOOL ("underline-line-scaling-flag",
+	       underline_line_scaling_flag,
+     doc: /* Non-nil means scale the underline line with text scaling.
+This can make underline more prominent with large scaling.  */);
+  underline_line_scaling_flag = false;
+
+  DEFVAR_BOOL ("overline-line-scaling-flag",
+	       overline_line_scaling_flag,
+     doc: /* Non-nil means scale the overline line with text scaling.
+This can make overline more prominent with large scaling.  */);
+  overline_line_scaling_flag = false;
+
+  DEFVAR_BOOL ("strike-through-line-scaling-flag",
+	       strike_through_line_scaling_flag,
+     doc: /* Non-nil means scale the strike-through line with text scaling.
+This can make strike-through more prominent with large scaling.  */);
+  strike_through_line_scaling_flag = false;
+
   DEFVAR_BOOL ("display-hourglass", display_hourglass_p,
 	       doc: /* Non-nil means show an hourglass pointer, when Emacs is busy.
 This feature only works when on a window system that can change
@@ -39533,7 +39601,11 @@ was pending, but it can make scrolling smoother by avoiding
 unnecessary fontification.
 It is similar to `fast-but-imprecise-scrolling' with similar tradeoffs,
 but with the advantage that it should only affect the behavior when Emacs
-has trouble keeping up with the incoming input rate.  */);
+has trouble keeping up with the incoming input rate.
+Note that input from D-Bus or file notifications are considered input
+for this purpose.
+We only recommend setting this non-nil if Emacs is very slow due to
+fontifications.  */);
   redisplay_skip_fontification_on_input = false;
 
   DEFVAR_BOOL ("redisplay-adhoc-scroll-in-resize-mini-windows",

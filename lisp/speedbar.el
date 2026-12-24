@@ -796,38 +796,69 @@ If you want to change this while speedbar is active, either use
     st)
   "Syntax-table used on the speedbar.")
 
+(defun speedbar-switch-back-to-previous-display-mode ()
+  "Switch back to the previous display mode."
+  (interactive)
+  (speedbar-change-initial-expansion-list
+   speedbar-previously-used-expansion-list-name))
+
+(defun speedbar-switch-to-quick-buffer-display-mode ()
+  "Switch into Quick Buffers display mode.
+After one use, the previous display mode is restored."
+  (interactive)
+  (speedbar-change-initial-expansion-list "quick buffers"))
+
+(defun speedbar-switch-to-files-display-mode ()
+  "Switch back to the Files display mode."
+  (interactive)
+  (speedbar-change-initial-expansion-list "files"))
+
+(defun speedbar-close ()
+  "Close the speedbar."
+  (interactive)
+  (if (eq (speedbar-frame-or-window) 'window)
+      (speedbar-window-close)
+    (dframe-close-frame)))
+
+(defun speedbar-delete ()
+  "Delete the `speedbar-frame' or close the `speedbar-window'."
+  (interactive)
+  (if (eq (speedbar-frame-or-window) 'window)
+      (speedbar-window-close)
+    (delete-frame)))
+
 (defvar speedbar-mode-map
   (let ((map (make-keymap)))
     (suppress-keymap map t)
 
     ;; Control.
-    (define-key map "t" 'speedbar-toggle-updates)
-    (define-key map "g" 'speedbar-refresh)
+    (define-key map "t" #'speedbar-toggle-updates)
+    (define-key map "g" #'speedbar-refresh)
 
     ;; Navigation.
-    (define-key map "n" 'speedbar-next)
-    (define-key map "p" 'speedbar-prev)
-    (define-key map "\M-n" 'speedbar-restricted-next)
-    (define-key map "\M-p" 'speedbar-restricted-prev)
-    (define-key map "\C-\M-n" 'speedbar-forward-list)
-    (define-key map "\C-\M-p" 'speedbar-backward-list)
+    (define-key map "n" #'speedbar-next)
+    (define-key map "p" #'speedbar-prev)
+    (define-key map "\M-n" #'speedbar-restricted-next)
+    (define-key map "\M-p" #'speedbar-restricted-prev)
+    (define-key map "\C-\M-n" #'speedbar-forward-list)
+    (define-key map "\C-\M-p" #'speedbar-backward-list)
     ;; These commands never seemed useful.
     ;;  (define-key map " " 'speedbar-scroll-up)
     ;;  (define-key map [delete] 'speedbar-scroll-down)
 
     ;; Short cuts I happen to find useful.
-    (define-key map "r"
-      (lambda () (interactive)
-        (speedbar-change-initial-expansion-list
-         speedbar-previously-used-expansion-list-name)))
-    (define-key map "b"
-      (lambda () (interactive)
-        (speedbar-change-initial-expansion-list "quick buffers")))
-    (define-key map "f"
-      (lambda () (interactive)
-        (speedbar-change-initial-expansion-list "files")))
+    (define-key map "r" #'speedbar-switch-back-to-previous-display-mode)
+    (define-key map "b" #'speedbar-switch-to-quick-buffer-display-mode)
+    (define-key map "f" #'speedbar-switch-to-files-display-mode)
+
+    ;; Help.
+    (define-key map "h" #'describe-mode)
 
     (dframe-update-keymap map)
+    ;; Replace certain key combinations related to 'dframe' with
+    ;; specific ones for 'speedbar'.
+    (keymap-set map "q" #'speedbar-close)
+    (keymap-set map "Q" #'speedbar-delete)
     map)
   "Keymap used in speedbar buffer.")
 
@@ -843,27 +874,27 @@ This basically creates a sparse keymap, and makes its parent be
   (let ((map (speedbar-make-specialized-keymap)))
 
     ;; Basic tree features.
-    (define-key map "e" 'speedbar-edit-line)
-    (define-key map "\C-m" 'speedbar-edit-line)
-    (define-key map "+" 'speedbar-expand-line)
-    (define-key map "=" 'speedbar-expand-line)
-    (define-key map "-" 'speedbar-contract-line)
+    (define-key map "e" #'speedbar-edit-line)
+    (define-key map "\C-m" #'speedbar-edit-line)
+    (define-key map "+" #'speedbar-expand-line)
+    (define-key map "=" #'speedbar-expand-line)
+    (define-key map "-" #'speedbar-contract-line)
 
-    (define-key map "[" 'speedbar-expand-line-descendants)
-    (define-key map "]" 'speedbar-contract-line-descendants)
+    (define-key map "[" #'speedbar-expand-line-descendants)
+    (define-key map "]" #'speedbar-contract-line-descendants)
 
-    (define-key map " " 'speedbar-toggle-line-expansion)
+    (define-key map " " #'speedbar-toggle-line-expansion)
 
     ;; File based commands.
-    (define-key map "U" 'speedbar-up-directory)
-    (define-key map "I" 'speedbar-item-info)
-    (define-key map "B" 'speedbar-item-byte-compile)
-    (define-key map "L" 'speedbar-item-load)
-    (define-key map "C" 'speedbar-item-copy)
-    (define-key map "D" 'speedbar-item-delete)
-    (define-key map "O" 'speedbar-item-object-delete)
-    (define-key map "R" 'speedbar-item-rename)
-    (define-key map "M" 'speedbar-create-directory)
+    (define-key map "U" #'speedbar-up-directory)
+    (define-key map "I" #'speedbar-item-info)
+    (define-key map "B" #'speedbar-item-byte-compile)
+    (define-key map "L" #'speedbar-item-load)
+    (define-key map "C" #'speedbar-item-copy)
+    (define-key map "D" #'speedbar-item-delete)
+    (define-key map "O" #'speedbar-item-object-delete)
+    (define-key map "R" #'speedbar-item-rename)
+    (define-key map "M" #'speedbar-create-directory)
     map)
   "Keymap used in speedbar buffer while files are displayed.")
 
@@ -922,18 +953,11 @@ This basically creates a sparse keymap, and makes its parent be
     )
   "Additional menu items while in file-mode.")
 
-(defun speedbar-easymenu-definition-trailer ()
-  "Return menu items appearing at the end of the speedbar menu."
-  (let ((type (speedbar-frame-or-window)))
-    (cond ((eq type 'frame)
-	   '(["Customize..." speedbar-customize t]
-	     ["Close" dframe-close-frame t]
-	     ["Quit" delete-frame t]))
-	  ((eq type 'window)
-	   '(["Customize..." speedbar-customize t]
-	     ["Close"
-	      (lambda () (interactive) (speedbar-window--close))
-	      :keys "q" :active t])))))
+(defvar speedbar-easymenu-definition-trailer
+  '(["Customize..." speedbar-customize t]
+    ["Close" speedbar-close t]
+    ["Quit" speedbar-delete t])
+  "Menu items appearing at the end of the speedbar menu.")
 
 (defvar speedbar-desired-buffer nil
   "Non-nil when speedbar is showing buttons specific to a special mode.
@@ -999,7 +1023,7 @@ be displayed.  Currently, only one speedbar is supported at a time.
 `speedbar-before-delete-hook' is called before the frame is deleted."
   (interactive "P")
   (when (eq (speedbar-frame-or-window) 'window)
-    (speedbar-window--close))
+    (speedbar-window-close))
   ;; Get the buffer to play with
   (if (not (buffer-live-p speedbar-buffer))
       (with-current-buffer
@@ -1083,15 +1107,15 @@ Positive ARG means turn on, negative turn off.
 A nil ARG means toggle.  Once the speedbar window is activated, a buffer in
 `speedbar-mode' will be displayed.  Currently, only one speedbar is
 supported at a time.
-`speedbar-before-popup-hook' is called before popping up the speedbar frame.
 `speedbar-before-delete-hook' is called before the frame is deleted."
   (interactive "P")
   (when (eq (speedbar-frame-or-window) 'frame)
+    (run-hooks 'speedbar-before-delete-hook)
     (delete-frame (speedbar-current-frame)))
 
   (if (or (and (not arg) (speedbar-window--live-p))
 	  (and (numberp arg) (< arg 0)))
-      (speedbar-window--close)
+      (speedbar-window-close)
     (let ((current-window (selected-window)))
       (unless (speedbar-window--buffer-live-p)
 	(setq speedbar-buffer (get-buffer-create speedbar--buffer-name)))
@@ -1106,14 +1130,20 @@ supported at a time.
 
       ;; let's create the window
       (setq speedbar--window
-	    (display-buffer-in-side-window speedbar-buffer
-					   `((side ,@speedbar-window-side)
-					     (slot . 0)
-					     (dedicated ,@speedbar-window-dedicated-window)
-					     (window-width ,@speedbar--window-width))))
+            (display-buffer-in-side-window speedbar-buffer
+                                           `((side ,@speedbar-window-side)
+                                             (slot . 0)
+                                             (dedicated ,@speedbar-window-dedicated-window)
+                                             (window-width ,@speedbar--window-width))))
+
       ;; additional window parameters
       (set-window-parameter speedbar--window 'no-other-window t)
       (set-window-parameter speedbar--window 'no-delete-other-windows t)
+
+      ;; persist these settings so that `window-toggle-side-windows'
+      ;; will retain them when it recreates this side window.
+      (add-to-list 'window-persistent-parameters '(no-other-window . t))
+      (add-to-list 'window-persistent-parameters '(no-delete-other-windows . t))
 
       ;; `speedbar-reconfigure-keymaps' checks if the `speedbar-window' is open, so
       ;; should stay after the buffer and window definition.
@@ -1122,7 +1152,10 @@ supported at a time.
       (speedbar-set-timer dframe-update-speed)
 
       ;; handle kill-buffer
-      (add-hook 'kill-buffer-hook (lambda () (speedbar-window--close t)) nil t)
+      (add-hook 'kill-buffer-hook (lambda () (speedbar-window-close t)) nil t)
+      ;; handle the change of the window that display the `speedbar-buffer'
+      (add-hook 'window-buffer-change-functions
+                #'speedbar-window--handle-window-buffer-change nil t)
 
       ;; hscroll
       (setq-local auto-hscroll-mode nil)
@@ -1130,10 +1163,11 @@ supported at a time.
       (setq speedbar-last-selected-file nil)
       (select-window current-window))))
 
-(defun speedbar-window--close (&optional no-kill-buffer)
+(defun speedbar-window-close (&optional no-kill-buffer)
   "Close `speedbar-window'.
 If optional argument NO-KILL-BUFFER is not nil, close window without
 killing `speedbar-buffer', which is useful for `kill-buffer-hook'."
+  (interactive)
   (when (speedbar-window--live-p)
     (let ((current-window (selected-window)))
       ;; store the current window width
@@ -1143,6 +1177,7 @@ killing `speedbar-buffer', which is useful for `kill-buffer-hook'."
 		  speedbar-window-max-width
 		current-width)))
 
+      (remove-hook 'window-buffer-change-functions #'speedbar-window--handle-window-buffer-change)
       (delete-window speedbar--window)
       (setq speedbar--window nil
 	    speedbar-frame nil
@@ -1171,6 +1206,15 @@ killing `speedbar-buffer', which is useful for `kill-buffer-hook'."
 	 (dframe-reposition-frame speedbar-frame
 				  (dframe-attached-frame speedbar-frame)
 				  speedbar-default-position))))
+
+(defun speedbar-window--handle-window-buffer-change (w)
+  "Handle the change of the window that displays the `speedbar-buffer'.
+If W displays the `speedbar-buffer' buffer, update `speedbar--window'
+if necessary."
+  (when (and
+         (eq (window-buffer w) speedbar-buffer)
+         (not (eq speedbar--window w)))
+    (setq speedbar--window w)))
 
 (defun speedbar-handle-delete-frame (e)
   "Handle a delete-frame event E.
@@ -1266,8 +1310,7 @@ in the selected file.
     (setq dframe-help-echo-function #'speedbar-item-info
 	  dframe-mouse-click-function #'speedbar-click
 	  dframe-mouse-position-function #'speedbar-position-cursor-on-line)
-    (setq-local tab-bar-mode nil)
-    (setq tab-line-exclude nil))
+    (setq-local tab-bar-mode nil))
   speedbar-buffer)
 
 (define-obsolete-function-alias 'speedbar-message 'dframe-message "24.4")
@@ -1330,6 +1373,7 @@ frame and window to be the currently active frame and window."
   "Reconfigure the menu-bar in a speedbar frame.
 Different menu items are displayed depending on the current display mode
 and the existence of packages."
+  ;; FIXME: Use `:filter' for the dynamic part of the menu?
   (let ((md (append
 	     speedbar-easymenu-definition-base
 	     (if speedbar-shown-directories
@@ -1337,49 +1381,44 @@ and the existence of packages."
 		 (speedbar-initial-menu)
 	       (save-excursion
 		 (dframe-select-attached-frame speedbar-frame)
-		  (eval (nth 1 (assoc speedbar-initial-expansion-list-name
-				speedbar-initial-expansion-mode-alist)))))
+		 (eval (nth 1 (assoc speedbar-initial-expansion-list-name
+				     speedbar-initial-expansion-mode-alist)))))
 	     ;; Dynamic menu stuff
 	     '("-")
-	    (list (cons "Displays"
-			(let ((displays nil)
-			      (alist speedbar-initial-expansion-mode-alist))
-			  (while alist
-			    (setq displays
-				  (cons
-				   (vector
-				    (capitalize (car (car alist)))
-				    (list
-				     'speedbar-change-initial-expansion-list
-				     (car (car alist)))
-				    :style 'radio
-				    :selected
-				    `(string= ,(car (car alist))
-					 speedbar-initial-expansion-list-name)
-				    )
-				   displays))
-			    (setq alist (cdr alist)))
-			  displays)))
-	    ;; The trailer
-	    (speedbar-easymenu-definition-trailer)))
-	(localmap (save-excursion
-		    (let ((cf (selected-frame)))
-		      (prog2
-			  (dframe-select-attached-frame speedbar-frame)
-			  (if (local-variable-p
-			       'speedbar-special-mode-key-map
-			       (current-buffer))
-			      speedbar-special-mode-key-map)
-			(select-frame cf))))))
+	     (list (cons "Displays"
+			 (let ((displays nil)
+			       (alist speedbar-initial-expansion-mode-alist))
+			   (while alist
+			     (setq displays
+				   (cons
+				    (vector
+				     (capitalize (car (car alist)))
+				     (list
+				      'speedbar-change-initial-expansion-list
+				      (car (car alist)))
+				     :style 'radio
+				     :selected
+				     `(string= ,(car (car alist))
+					       speedbar-initial-expansion-list-name)
+				     )
+				    displays))
+			     (setq alist (cdr alist)))
+			   displays)))
+	     ;; The trailer
+	     speedbar-easymenu-definition-trailer)))
     (with-current-buffer speedbar-buffer
-      (use-local-map (or localmap
-			 (speedbar-initial-keymap)
-			 ;; This creates a small keymap we can glom the
-			 ;; menu adjustments into.
-                         (speedbar-make-specialized-keymap)))
-      ;; Now add the new menu
-      (easy-menu-define speedbar-menu-map (current-local-map)
-        "Speedbar menu" md))
+      (let ((local-keymap (or
+                           (if (local-variable-p
+                                'speedbar-special-mode-kye-map)
+                               speedbar-special-mode-key-map)
+                           (speedbar-initial-keymap)
+                           ;; This creates a small keymap we can glom the
+                           ;; menu adjustments into.
+                           (speedbar-make-specialized-keymap))))
+        (use-local-map local-keymap)
+        ;; Now add the new menu
+        (easy-menu-define speedbar-menu-map (current-local-map)
+          "Speedbar menu" md)))
 
     (run-hooks 'speedbar-reconfigure-keymaps-hook)))
 

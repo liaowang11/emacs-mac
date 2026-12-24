@@ -436,7 +436,9 @@ of[ \t]+\"?\\([a-zA-Z]?:?[^\":\n]+\\)\"?:" 3 2 nil (1))
 
     ;; This must precede the `gnu' rule or the latter would match instead.
     (rust
-     ,(rx bol (or (group-n 1 "error") (group-n 2 "warning") (group-n 3 "note"))
+     ,(rx bol
+          (* " ") ; leading spaces output in R/Python package builds.
+          (or (group-n 1 "error") (group-n 2 "warning") (group-n 3 "note"))
           (? "[" (+ (in "A-Z" "0-9")) "]") ":" (* nonl)
           "\n" (+ " ") "-->"
           " " (group-n 4 (+ nonl))        ; file
@@ -447,6 +449,19 @@ of[ \t]+\"?\\([a-zA-Z]?:?[^\":\n]+\\)\"?:" 3 2 nil (1))
      (1 compilation-error-face)
      (2 compilation-warning-face)
      (3 compilation-info-face))
+
+    ;; This must precede the `gnu' rule or the latter would match instead.
+    (ruff
+     ,(rx bol
+          (or (: (+ (in "A-Z")) (+ (in "0-9")))
+              (: (+ (in "a-z" "0-9" "-")) ":"))
+          " " (not " ") (+ nonl)
+          "\n" (* " ") "-->"
+          " " (group-n 1 (+ nonl))                  ; file
+          ":" (group-n 2 (in "1-9") (* (in "0-9"))) ; line
+          ":" (group-n 3 (in "1-9") (* (in "0-9"))) ; column
+          eol)
+     1 2 3 2)
 
     ;; Tested with Lua 5.1, 5.2, 5.3, 5.4, and LuaJIT 2.1.
     (lua
@@ -946,11 +961,11 @@ you may also want to change `compilation-page-delimiter'.")
 (defvar compilation-mode-font-lock-keywords
    '(;; configure output lines.
      ("^[Cc]hecking \\(?:[Ff]or \\|[Ii]f \\|[Ww]hether \\(?:to \\)?\\)?\\(.+\\)\\.\\.\\. *\\(?:(cached) *\\)?\\(\\(yes\\(?: .+\\)?\\)\\|no\\|\\(.*\\)\\)$"
-      (1 font-lock-variable-name-face)
+      (1 'font-lock-variable-name-face)
       (2 (compilation-face '(4 . 3))))
      ;; Command output lines.  Recognize `make[n]:' lines too.
      ("^\\([[:alnum:]_/.+-]+\\)\\(\\[\\([0-9]+\\)\\]\\)?[ \t]*:"
-      (1 font-lock-function-name-face) (3 compilation-line-face nil t))
+      (1 'font-lock-function-name-face) (3 compilation-line-face nil t))
      (" --?o\\(?:utfile\\|utput\\)?[= ]\\(\\S +\\)" . 1)
      ("^Compilation \\(finished\\).*"
       (0 '(face nil compilation-message nil help-echo nil mouse-face nil) t)
@@ -2765,9 +2780,9 @@ and runs `compilation-filter-hook'."
               (unless comint-inhibit-carriage-motion
                 (comint-carriage-motion (process-mark proc) (point)))
               (set-marker (process-mark proc) (point))
+              (run-hooks 'compilation-filter-hook)
               ;; Update the number of errors in compilation-mode-line-errors
-              (compilation--ensure-parse (point))
-              (run-hooks 'compilation-filter-hook))
+              (compilation--ensure-parse (process-mark proc)))
 	  (goto-char pos)
           (narrow-to-region min max)
 	  (set-marker pos nil)

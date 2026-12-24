@@ -638,6 +638,7 @@ even if it is dead.  The return value is never nil.  */)
   *(BUF_GPT_ADDR (b)) = *(BUF_Z_ADDR (b)) = 0; /* Put an anchor '\0'.  */
   b->text->inhibit_shrinking = false;
   b->text->redisplay = false;
+  b->text->disable_display_forms = false;
 
   b->newline_cache = 0;
   b->width_run_cache = 0;
@@ -1137,6 +1138,9 @@ static void
 reset_buffer_local_variables (struct buffer *b, int permanent_too)
 {
   int offset, i;
+  Lisp_Object tmp = Qnil;
+  Lisp_Object buffer;
+  XSETBUFFER (buffer, b);
 
   /* Reset the major mode to Fundamental, together with all the
      things that depend on the major mode.
@@ -1161,13 +1165,22 @@ reset_buffer_local_variables (struct buffer *b, int permanent_too)
 
   /* Reset all (or most) per-buffer variables to their defaults.  */
   if (permanent_too == 1)
-    bset_local_var_alist (b, Qnil);
+    {
+      for (tmp = BVAR (b, local_var_alist); CONSP (tmp); tmp = XCDR (tmp))
+        {
+          Lisp_Object sym = XCAR (XCAR (tmp));
+          if (BASE_EQ (SYMBOL_BLV (XSYMBOL (sym))->where, buffer))
+            {
+              /* Symbol is set up for this buffer's old local value:
+                 swap it out!  */
+              swap_in_global_binding (XSYMBOL (sym));
+            }
+        }
+      bset_local_var_alist (b, Qnil);
+    }
   else
     {
-      Lisp_Object tmp, last = Qnil;
-      Lisp_Object buffer;
-      XSETBUFFER (buffer, b);
-
+      Lisp_Object last = Qnil;
       for (tmp = BVAR (b, local_var_alist); CONSP (tmp); tmp = XCDR (tmp))
         {
           Lisp_Object local_var = XCAR (XCAR (tmp));
@@ -2606,12 +2619,12 @@ results, see Info node `(elisp)Swapping Text'.  */)
   swapfield (own_text, struct buffer_text);
   eassert (current_buffer->text == &current_buffer->own_text);
   eassert (other_buffer->text == &other_buffer->own_text);
-#ifdef REL_ALLOC
+#ifdef GMALLOC_REL_ALLOC
   r_alloc_reset_variable ((void **) &current_buffer->own_text.beg,
 			  (void **) &other_buffer->own_text.beg);
   r_alloc_reset_variable ((void **) &other_buffer->own_text.beg,
 			  (void **) &current_buffer->own_text.beg);
-#endif /* REL_ALLOC */
+#endif
 
   swapfield (pt, ptrdiff_t);
   swapfield (pt_byte, ptrdiff_t);
@@ -3015,6 +3028,16 @@ current buffer is cleared.  */)
 
   return flag;
 }
+
+DEFUN ("set-buffer--disable-display-forms", Fset_buffer__disable_display_forms,
+       Sset_buffer__disable_display_forms, 0, 0, 0,
+       doc: /* Disable evaluation of Lisp forms in current buffer's `display' properties.  */)
+  (void)
+{
+  current_buffer->text->disable_display_forms = 1;
+  return Qnil;
+}
+
 
 DEFUN ("kill-all-local-variables", Fkill_all_local_variables,
        Skill_all_local_variables, 0, 1, 0,
@@ -4624,7 +4647,7 @@ alloc_buffer_text (struct buffer *b, ptrdiff_t nbytes)
   block_input ();
 #if defined USE_MMAP_FOR_BUFFERS
   p = mmap_alloc ((void **) &b->text->beg, nbytes);
-#elif defined REL_ALLOC
+#elif defined GMALLOC_REL_ALLOC
   p = r_alloc ((void **) &b->text->beg, nbytes);
 #else
   p = xmalloc (nbytes);
@@ -4660,7 +4683,7 @@ enlarge_buffer_text (struct buffer *b, ptrdiff_t delta)
 
 #if defined USE_MMAP_FOR_BUFFERS
   p = mmap_realloc ((void **) &b->text->beg, new_nbytes);
-#elif defined REL_ALLOC
+#elif defined GMALLOC_REL_ALLOC
   p = r_re_alloc ((void **) &b->text->beg, new_nbytes);
 #else
   p = xrealloc (b->text->beg, new_nbytes);
@@ -4694,7 +4717,7 @@ free_buffer_text (struct buffer *b)
     {
 #if defined USE_MMAP_FOR_BUFFERS
       mmap_free ((void **) &b->text->beg);
-#elif defined REL_ALLOC
+#elif defined GMALLOC_REL_ALLOC
       r_alloc_free ((void **) &b->text->beg);
 #else
       xfree (b->text->beg);
@@ -4834,11 +4857,13 @@ init_buffer_once (void)
 
   /* Make sure all markable slots in buffer_defaults
      are initialized reasonably, so mark_buffer won't choke.  */
+  BUFFER_PVEC_INIT (&buffer_defaults);
   reset_buffer (&buffer_defaults);
   eassert (NILP (BVAR (&buffer_defaults, name)));
   reset_buffer_local_variables (&buffer_defaults, 1);
-  eassert (NILP (BVAR (&buffer_local_symbols, name)));
+  BUFFER_PVEC_INIT (&buffer_local_symbols);
   reset_buffer (&buffer_local_symbols);
+  eassert (NILP (BVAR (&buffer_local_symbols, name)));
   reset_buffer_local_variables (&buffer_local_symbols, 1);
   /* Prevent GC from getting confused.  */
   buffer_defaults.text = &buffer_defaults.own_text;
@@ -4854,8 +4879,6 @@ init_buffer_once (void)
   /* This is not strictly necessary, but let's make them initialized.  */
   bset_name (&buffer_defaults, build_string (" *buffer-defaults*"));
   bset_name (&buffer_local_symbols, build_string (" *buffer-local-symbols*"));
-  BUFFER_PVEC_INIT (&buffer_defaults);
-  BUFFER_PVEC_INIT (&buffer_local_symbols);
 
   /* Set up the default values of various buffer slots.  */
   /* Must do these before making the first buffer! */
@@ -5762,6 +5785,12 @@ in the active region.  BEG and END is the range affected by this entry
 and DELTA is the number of characters added or deleted in that range by
 this change.
 
+An entry (apply DELTA (BEG . END) FUN-NAME . ARGS) is similar to the
+previous kind.  The difference is that Emacs invokes FUN-NAME with
+\(apply FUN-NAME BEG2 END2 ARGS), where BEG2 and END2 are the adjusted
+values of BEG and END.  The function can use those arguments to compute
+positions relative to the adjusted region.
+
 An entry (MARKER . DISTANCE) indicates that the marker MARKER
 was adjusted in position by the offset DISTANCE (an integer).
 
@@ -6113,6 +6142,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Serase_buffer);
   defsubr (&Sbuffer_swap_text);
   defsubr (&Sset_buffer_multibyte);
+  defsubr (&Sset_buffer__disable_display_forms);
   defsubr (&Skill_all_local_variables);
 
   defsubr (&Soverlayp);

@@ -926,6 +926,7 @@ of the region if `dired-mark-region' is non-nil.  Otherwise, operate
 on the whole buffer.
 
 Return value is the number of files marked, or nil if none were marked."
+  (declare (debug t))
   `(let ((msg ,msg)
          (inhibit-read-only t) count
          (use-region-p (dired-mark--region-use-p))
@@ -4538,8 +4539,7 @@ argument or confirmation)."
                  (dired-format-columns-of-files
                   (if (eq (car files) t) (cdr files) files))
                  (remove-text-properties (point-min) (point-max)
-                                         '(mouse-face nil help-echo nil))
-                 (setq tab-line-exclude nil))))
+                                         '(mouse-face nil help-echo nil)))))
        #'(lambda (window _value)
 	   (with-selected-window window
 	     (unwind-protect
@@ -4637,6 +4637,7 @@ no ARGth marked file is found before this line."
       (while (and (< (point) end) (dired-between-files))
 	(forward-line 1))
       (if (and (not (looking-at-p dired-re-dot))
+               (not (dired--hidden-p))
 	       (dired-get-filename nil t))
 	  (progn
 	    (delete-char 1)
@@ -4681,6 +4682,7 @@ this subdir."
        (prefix-numeric-value arg)
        (lambda ()
          (when (or (not (looking-at-p dired-re-dot))
+                   (not (dired--hidden-p))
                    ;; Don't skip symlinks to ".", "..", etc.
                    (save-excursion
                      (re-search-forward
@@ -5131,7 +5133,7 @@ format, use `\\[universal-argument] \\[dired]'.")
 
 (defvar dired-sort-by-name-regexp
   (concat "\\`\\(\\(\\`\\| +\\)\\(--[^ ]+\\|"
-	  "-[^- t" dired-ls-sorting-switches "]+[^- tSXU]+\\|"
+	  "-[^- t" dired-ls-sorting-switches "]+\\|"
           ;; Allow quoted strings
           "\"[^\"]*\"\\)\\)* *$")
   "Regexp recognized by Dired to set `by name' mode.")
@@ -5518,7 +5520,10 @@ when it decides whether to split the window horizontally or vertically."
 	      (read-file-name "Jump to Dired file: "))))
   (dired-jump t file-name))
 
-(defvar-keymap dired-jump-map
+(define-obsolete-variable-alias
+  'dired-jump-map
+  'dired-jump-repeat-map "32.1")
+(defvar-keymap dired-jump-repeat-map
   :doc "Keymap to repeat `dired-jump'.  Used in `repeat-mode'."
   :repeat t
   "C-j" #'dired-jump)

@@ -5276,6 +5276,18 @@ frame_parm_handler mac_frame_parm_handlers[] =
      ns-transparent-titlebar
    */
   mac_set_transparent_titlebar,
+  NULL,
+  NULL,
+  NULL,
+  NULL,
+  NULL,
+  NULL,
+  NULL,
+  NULL,
+  NULL,
+  NULL,
+  NULL,
+  NULL,
 };
 
 void

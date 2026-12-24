@@ -30,7 +30,6 @@
 ;;; Code:
 
 (eval-when-compile (require 'rect))
-(eval-when-compile (require 'send-to))
 
 ;; Indent track-mouse like progn.
 (put 'track-mouse 'lisp-indent-function 0)
@@ -539,22 +538,21 @@ Some context functions add menu items below the separator."
                   (cdr mode))))
   menu)
 
-(autoload 'send-to--resolve-handler "send-to")
 (defun context-menu-send-to (menu _click)
   "Add a \"Send to...\" context MENU entry on supported platforms."
   (run-hooks 'activate-menubar-hook 'menu-bar-update-hook)
   (when-let* ((_ (send-to-supported-p))
-              (handler (send-to--resolve-handler))
-              (collect (map-elt handler :collect))
-              (items (funcall collect)))
-    (define-key-after menu [separator-send] menu-bar-separator)
+              (items (send-to-collect-items)))
+    (define-key-after menu [separator-send] menu-bar-separator
+      'middle-separator)
     (define-key-after menu [send]
       `(menu-item "Send to..."
                   ,(lambda ()
                      (interactive)
                      (send-to items))
                   :help
-                  "Send item (region, buffer file, or Dired files) to applications or service")))
+                  "Send item (region, buffer file, or Dired files) to applications or service")
+      'separator-send))
   menu)
 
 (defun context-menu-buffers (menu _click)
@@ -703,6 +701,22 @@ Some context functions add menu items below the separator."
       (define-key map [C-mouse-1] nil)
       (define-key map [C-down-mouse-1]
         (if (featurep 'mac) #'mac-mouse-context-menu context-menu-entry)))
+    (define-key map "`"
+                `(menu-item
+                  "" context-menu-open :filter
+                  ,(lambda (cmd)
+                     (and
+                      ;; If something local (e.g. the major mode) binds
+                      ;; something to backtick, we want to defer to it.
+                      (null (lookup-key
+                             (or (get-pos-property (point) 'local-map)
+                                 (current-local-map))
+                             "`"))
+                      ;; Otherwise, this binding is only for read-only
+                      ;; text.  For now we ignore `inhibit-read-only'.
+                      (or buffer-read-only
+                          (get-pos-property (point) 'read-only))
+                      cmd))))
     map)
   "Context Menu mode map.")
 

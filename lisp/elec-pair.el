@@ -485,7 +485,7 @@ If point is not enclosed by any lists, return ((t) . (t))."
                   (funcall ended-prematurely-fn)))))))
     (cons innermost outermost)))
 
-(defvar electric-pair-string-bound-function 'point-max
+(defvar electric-pair-string-bound-function #'point-max
   "Next buffer position where strings are syntactically unexpected.
 Value is a function called with no arguments and returning a
 buffer position.  Major modes should set this variable
@@ -608,7 +608,7 @@ accessible portion of the buffer in that direction.")
   "Do main work for `electric-pair-mode'.
 This function is added to `post-self-insert-hook' when
 `electric-pair-mode' is enabled."
-  ;; First, figure out whether to restrit the buffer (bug#50236)
+  ;; First, figure out whether to restrict the buffer (bug#50236)
   (if (or (null electric-pair-field-search-size)
           (use-region-p))
       (electric--pair-psif-1)

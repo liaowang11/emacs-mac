@@ -364,7 +364,7 @@ TIME should be one of:
   (the acceptable formats are HHMM, H:MM, HH:MM, HHam, HHAM,
   HHpm, HHPM, HH:MMam, HH:MMAM, HH:MMpm, or HH:MMPM;
   a period `.' can be used instead of a colon `:' to separate
-  the hour and minute parts);
+  the hour and minute parts, but only if am/pm suffix is included);
 
 - a string giving a relative time like \"90\" or \"2 hours 35 minutes\"
   (the acceptable forms are a number of seconds without units
@@ -374,12 +374,18 @@ TIME should be one of:
 
 - a number of seconds from now;
 
-- a value from `encode-time';
+- a value from `encode-time' (see the note below);
 
 - or t (with non-nil REPEAT) meaning the next integral multiple
   of REPEAT.  This is handy when you want the function to run at
   a certain \"round\" number.  For instance, (run-at-time t 60 ...)
   will run at 11:04:00, 11:05:00, etc.
+
+Note that the value from `encode-time' is by default an integer number
+of seconds since the epoch, which this function interprets as a
+number of seconds from now.  Bind `current-time-list' to a non-nil
+value to force `encode-time' to return a list, which this function
+will interpret as an absolute time.
 
 The action is to call FUNCTION with arguments ARGS.
 

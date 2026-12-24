@@ -1438,7 +1438,7 @@ case "${canonical}" in
   ;;
 
   ## FreeBSD ports
-  *-*-freebsd* )
+  *-*-freebsd* | *-*-midnightbsd* )
     opsys=freebsd
   ;;
 
@@ -1822,7 +1822,6 @@ AS_IF([test $gl_gcc_warnings = no],
   nw="$nw -Wduplicated-branches"    # Too many false alarms
   nw="$nw -Wformat-overflow=2"      # False alarms due to GCC bug 110333
   nw="$nw -Woverlength-strings"     # Not a problem these days
-  nw="$nw -Wvla"                    # Emacs uses <vla.h>.
   nw="$nw -Winline"                 # OK to ignore 'inline'
   nw="$nw -Wstrict-overflow"        # OK to optimize assuming that
                                     # signed overflow has undefined behavior
@@ -2131,21 +2130,6 @@ else
   test "x$NON_GCC_LINK_TEST_OPTIONS" != x && \
     ac_link="$ac_link $NON_GCC_LINK_TEST_OPTIONS"
 fi
-
-AC_CACHE_CHECK([whether addresses are sanitized],
-  [emacs_cv_sanitize_address],
-  [AC_COMPILE_IFELSE(
-     [AC_LANG_PROGRAM(
-	[[#ifndef __has_feature
-	  #define __has_feature(f) 0
-	  #endif
-	  #if defined __SANITIZE_ADDRESS__ || __has_feature (address_sanitizer)
-	  #else
-	   error "Addresses are not sanitized.";
-	  #endif
-	]])],
-     [emacs_cv_sanitize_address=yes],
-     [emacs_cv_sanitize_address=no])])
 
 LD_SWITCH_SYSTEM=
 case "$opsys" in
@@ -3278,26 +3262,6 @@ to configure.])
    fi
 fi
 
-# Does the opsystem file prohibit the use of the GNU malloc?
-# Assume not, until told otherwise.
-GNU_MALLOC=yes
-
-AC_CACHE_CHECK(
-  [whether malloc is Doug Lea style],
-  [emacs_cv_var_doug_lea_malloc],
-  [emacs_cv_var_doug_lea_malloc=no
-   dnl Hooks do not work with address sanitization.
-   if test "$emacs_cv_sanitize_address" != yes; then
-     AC_LINK_IFELSE(
-       [AC_LANG_PROGRAM(
-	  [[#include <malloc.h>
-	    static void hook (void) {}]],
-          [[__after_morecore_hook = hook;
-	    __malloc_initialize_hook = hook;]])],
-       [emacs_cv_var_doug_lea_malloc=yes])
-   fi])
-doug_lea_malloc=$emacs_cv_var_doug_lea_malloc
-
 AC_CHECK_ALIGNOF([EMACS_INT],
   [[#include <limits.h>
     #include <stddef.h>
@@ -3337,98 +3301,6 @@ m4_divert_push([KILL])
 m4_ifdef([gl_STDALIGN_H], [], [m4_include([m4/stdalign.m4])])
 m4_divert_pop([KILL])
 
-dnl Check for alignas now rather than waiting for gl_INIT to do it,
-dnl as the system_malloc=no test below needs $gl_cv_header_working_stdalign_h.
-dnl Do not simply call gl_INIT here, as the ac_cv_func_pthread_sigmask=yes
-dnl assignment below affects how gl_INIT works.
-dnl Instead, call gl_ALIGNASOF, the only part of gl_INIT needed here.
-dnl Then make gl_ALIGNASOF a no-op so gl_INIT does not duplicate its code.
-gl_ALIGNASOF
-AC_DEFUN([gl_ALIGNASOF])
-
-system_malloc=yes
-
-# If it appears as if the system malloc can't be trusted to return
-# adequately positioned memory, enable the GNU malloc, which more
-# consistently provides allocations at low addresses, as is required for
-# the pdumper to load dump files at a representable location.
-AS_CASE([$emacs_cv_struct_alignment%$gl_cv_header_working_stdalign_h%$with_wide_int%$ac_cv_alignof_EMACS_INT%$with_pdumper],
-  [*%*%*%*%*%*],
-    [AC_MSG_ERROR([configuration values cannot contain '%'])],
-
-  dnl There is no problem in most situations, i.e.:
-  [dnl if emacs_cv_struct_alignment
-   yes%* \
-   dnl or if gl_cv_header_working_stdalign_h
-   | *%yes*%*%*%* \
-   dnl or if with_wide_int (as in practice tag bits are high-order)
-   | *%*%yes%*%* \
-   dnl or if EMACS_INT's alignment is at least 8.
-   | *%*%*%8%* | *%*%*%[1-9]?*%*],
-    [],
-
-  dnl Otherwise, if using the portable dumper, enable GNU malloc.
-  [*%yes],
-    [system_malloc=no
-     AC_MSG_WARN([The GNU memory manager will be enabled as your system
-       does not guarantee that the portable dumper can allocate memory
-       at a suitably low address.])])
-
-dnl This must be before the test of $ac_cv_func_sbrk below.
-AC_CHECK_FUNCS_ONCE([sbrk])
-
-GMALLOC_OBJ=
-if test "${system_malloc}" = "yes"; then
-  AC_DEFINE([SYSTEM_MALLOC], [1],
-    [Define to 1 to use the system memory allocator, even if it is not
-     Doug Lea style.])
-  GNU_MALLOC=no
-  GNU_MALLOC_reason="
-    (The GNU allocators don't work with this system configuration.)"
-  VMLIMIT_OBJ=
-else
-  test "$doug_lea_malloc" != "yes" && GMALLOC_OBJ=gmalloc.o
-  VMLIMIT_OBJ=vm-limit.o
-
-  AC_CHECK_HEADERS([sys/vlimit.h])
-  AC_CACHE_CHECK([for data_start], [emacs_cv_data_start],
-    [AC_LINK_IFELSE(
-       [AC_LANG_PROGRAM(
-	 [[extern char data_start[]; char ch;]],
-	 [[return data_start < &ch;]])],
-       [emacs_cv_data_start=yes],
-       [emacs_cv_data_start=no])])
-  if test $emacs_cv_data_start = yes; then
-    AC_DEFINE([HAVE_DATA_START], [1],
-      [Define to 1 if data_start is the address of the start
-       of the main data segment.])
-  fi
-fi
-AC_SUBST([GMALLOC_OBJ])
-AC_SUBST([VMLIMIT_OBJ])
-
-if test "$doug_lea_malloc" = "yes"; then
-  if test "$GNU_MALLOC" = yes ; then
-    GNU_MALLOC_reason="
-      (Using Doug Lea's new malloc from the GNU C Library.)"
-  fi
-  AC_DEFINE([DOUG_LEA_MALLOC], [1],
-    [Define to 1 if the system memory allocator is Doug Lea style,
-     with malloc hooks.])
-
-  ## Use mmap directly for allocating larger buffers.
-  ## FIXME this comes from src/s/{gnu,gnu-linux}.h:
-  ## #ifdef DOUG_LEA_MALLOC; #undef REL_ALLOC; #endif
-  ## Does the AC_FUNC_MMAP test below make this check unnecessary?
-  case "$opsys" in
-    mingw32|gnu*) REL_ALLOC=no ;;
-  esac
-fi
-
-if test x"${REL_ALLOC}" = x; then
-  REL_ALLOC=${GNU_MALLOC}
-fi
-
 use_mmap_for_buffers=no
 case "$opsys" in
   mingw32) use_mmap_for_buffers=yes ;;
@@ -3438,7 +3310,6 @@ AC_FUNC_MMAP
 if test $use_mmap_for_buffers = yes; then
   AC_DEFINE([USE_MMAP_FOR_BUFFERS], [1],
     [Define to use mmap to allocate buffer text.])
-  REL_ALLOC=no
 fi
 
 LIBS="$LIBS_SYSTEM $LIBS"
@@ -3469,11 +3340,6 @@ if test "$ac_cv_header_pthread_h" && test "$opsys" != "mingw32"; then
 	      status += pthread_create (&th, 0, 0, 0);
 	      status += pthread_sigmask (SIG_BLOCK, &new_mask, &old_mask);
 	      status += pthread_kill (th, 0);
-	      #if ! (defined SYSTEM_MALLOC || defined DOUG_LEA_MALLOC)
-	      /* Test for pthread_atfork only if gmalloc uses it,
-		 as older-style hosts like MirBSD 10 lack it.  */
-	      status += pthread_atfork (noop, noop, noop);
-	      #endif
 	      return status;]])],
 	 [emacs_cv_pthread_lib=$emacs_pthread_lib])
        LIBS=$OLD_LIBS
@@ -3578,6 +3444,14 @@ if test "${HAVE_X11}" = "yes"; then
 
   AC_CHECK_FUNCS([XrmSetDatabase XScreenResourceString XScreenNumberOfScreen])
   AC_CHECK_FUNCS([XDisplayCells XDestroySubwindows])
+
+  dnl Surviving an X disconnect needs libX11 1.8.14 or newer, which
+  dnl discards the output buffer after an I/O error (libX11 commit
+  dnl 572f5282).  Older versions can hang or crash during the teardown.
+  AC_CACHE_CHECK([for libX11 1.8.14 or newer], [emacs_cv_x11_xsend_fix],
+    [AS_IF([test -n "$PKG_CONFIG" \
+	    && $PKG_CONFIG --atleast-version=1.8.14 x11],
+       [emacs_cv_x11_xsend_fix=yes], [emacs_cv_x11_xsend_fix=no])])
 fi
 
 if test "${window_system}" = "x11"; then
@@ -3900,16 +3774,23 @@ if test x"$pkg_check_gtk" = xyes; then
     GTK_OBJ="gtkutil.o $GTK_OBJ"
     term_header=$gtk_term_header
     USE_X_TOOLKIT=none
-    AC_MSG_WARN([[Your version of Gtk+ will have problems with
-       closing open displays.  This is no problem if you just use
-       one display, but if you use more than one and close one of them
-       Emacs may crash.
-       See https://gitlab.gnome.org/GNOME/gtk/issues/221]])
   fi
 
 fi
 AC_SUBST([GTK_OBJ])
 
+X_DEFER_TEARDOWN=no
+if test "${HAVE_GTK}" = "yes" && test "${emacs_cv_x11_xsend_fix}" = "yes"; then
+  X_DEFER_TEARDOWN=yes
+  AC_DEFINE([X_DEFER_TEARDOWN], [1],
+    [Define to survive X disconnects by deferring display teardown
+    (needs libX11 1.8.14 or newer).])
+fi
+
+if test "${HAVE_GTK}" = "yes" && test "${X_DEFER_TEARDOWN}" != "yes"; then
+  AC_MSG_WARN([[Emacs built with GTK aborts when an X display is lost.
+    Build against libX11 1.8.14 or newer to avoid this; see etc/PROBLEMS.]])
+fi
 
 if test "${HAVE_GTK}" = "yes"; then
 
@@ -6119,7 +6000,6 @@ fi
 
 dnl No need to check for posix_memalign if aligned_alloc works.
 AC_CHECK_FUNCS([aligned_alloc posix_memalign], [break])
-AC_CHECK_DECLS([aligned_alloc], [], [], [[#include <stdlib.h>]])
 
 # Dump loading.  Android lacks posix_madvise.
 AC_CHECK_FUNCS([posix_madvise madvise])
@@ -6648,31 +6528,6 @@ case $opsys in
   dnl SIGIO exists, but the feature doesn't work in the way Emacs needs.
   hpux* | nacl | solaris | unixware )
     emacs_broken_SIGIO=yes
-    ;;
-
-  aix4-2)
-    dnl On AIX Emacs uses the gmalloc.c malloc implementation.  But given
-    dnl the way this system works, libc functions that return malloced
-    dnl memory use the libc malloc implementation. Calling xfree or
-    dnl xrealloc on the results of such functions results in a crash.
-    dnl
-    dnl One solution for this could be to define SYSTEM_MALLOC in configure,
-    dnl but that does not currently work on this system.
-    dnl
-    dnl It is possible to completely override the malloc implementation on
-    dnl AIX, but that involves putting the malloc functions in a shared
-    dnl library and setting the MALLOCTYPE environment variable to point to
-    dnl that shared library.
-    dnl
-    dnl Emacs currently calls xrealloc on the results of get_current_dir name,
-    dnl to avoid a crash just use the Emacs implementation for that function.
-    dnl
-    dnl FIXME We could change the AC_CHECK_FUNCS call near the start
-    dnl of this file, so that we do not check for get_current_dir_name
-    dnl on AIX.  But that might be fragile if something else ends
-    dnl up testing for get_current_dir_name as a dependency.
-    AC_DEFINE([BROKEN_GET_CURRENT_DIR_NAME], [1], [Define if
-      get_current_dir_name should not be used.])
     ;;
 
   freebsd)
@@ -7416,21 +7271,6 @@ if test "$emacs_cv_statement_expressions" = yes; then
     [Define to 1 if statement expressions work.])
 fi
 
-if test "${GNU_MALLOC}" = "yes" ; then
-  AC_DEFINE([GNU_MALLOC], [1],
-	    [Define to 1 if you want to use the GNU memory allocator.])
-fi
-
-RALLOC_OBJ=
-if test "${REL_ALLOC}" = "yes" ; then
-  AC_DEFINE([REL_ALLOC], [1],
-	    [Define REL_ALLOC if you want to use the relocating allocator for
-	     buffer space.])
-
-  test "$system_malloc" != "yes" && RALLOC_OBJ=ralloc.o
-fi
-AC_SUBST([RALLOC_OBJ])
-
 if test "$opsys" = "cygwin"; then
   CYGWIN_OBJ="cygw32.o"
 else
@@ -7700,17 +7540,12 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 
-
-/* No code in Emacs #includes config.h twice, but some bits of code
-   intended to work with other packages as well (like gmalloc.c)
-   think they can include it as many times as they like.  */
-#ifndef EMACS_CONFIG_H
+/* This is for nt/inc/sys/socket.h, which behaves one way when 'configure'
+   is running tests and another way when Emacs is being built.  */
 #define EMACS_CONFIG_H
 ])dnl
 
 AH_BOTTOM([#include <conf_post.h>
-
-#endif /* EMACS_CONFIG_H */
 
 /*
 Local Variables:
@@ -7747,8 +7582,6 @@ Configured for '${canonical}'.
 
   Where should the build process find the source code?    ${srcdir}
   What compiler should emacs be built with?               ${CC} ${CFLAGS}
-  Should Emacs use the GNU version of malloc?             ${GNU_MALLOC}${GNU_MALLOC_reason}
-  Should Emacs use a relocating allocator for buffers?    ${REL_ALLOC}
   Should Emacs use mmap(2) for buffer allocation?         $use_mmap_for_buffers
   What window system should Emacs use?                    ${window_system}
   What toolkit should Emacs use?                          ${USE_X_TOOLKIT}
@@ -7804,6 +7637,12 @@ AC_DEFINE_UNQUOTED([EMACS_CONFIG_FEATURES], ["${emacs_config_features}"],
 android_shared_user=
 AS_IF([test -n "$with_shared_user_id"],[android_shared_user="($with_shared_user_id)"])
 
+dnl Builds without GTK have always survived X disconnects.
+X_SURVIVES_DISCONNECT=$X_DEFER_TEARDOWN
+if test "${HAVE_X_WINDOWS}" = "yes" && test "${HAVE_GTK}" != "yes"; then
+  X_SURVIVES_DISCONNECT=yes
+fi
+
 AS_ECHO(["  Does Emacs use -lXaw3d?                                 ${HAVE_XAW3D}
   Is Emacs being built for Android?                       ${ANDROID} ${android_shared_user}
   Does Emacs use the X Double Buffer Extension?           ${HAVE_XDBE}
@@ -7847,6 +7686,7 @@ AS_ECHO(["  Does Emacs use -lXaw3d?                                 ${HAVE_XAW3D
   Does Emacs have native lisp compiler?                   ${HAVE_NATIVE_COMP}
   Does Emacs use version 2 of the X Input Extension?      ${HAVE_XINPUT2}
   Does Emacs generate a smaller-size Japanese dictionary? ${with_small_ja_dic}
+  Does Emacs survive X disconnects?                       ${X_SURVIVES_DISCONNECT}
 "])
 
 if test -n "${EMACSDATA}"; then

@@ -169,11 +169,13 @@ and `goto-address-fontify-p'."
 	      (< (- (or end (point-max)) (point))
                  goto-address-fontify-maximum-size))
       (while (re-search-forward goto-address-url-regexp end t)
-	(let* ((bounds (save-excursion
+	(let* ((s (match-beginning 0))
+	       (e (match-end 0))
+	       (bounds (save-excursion
 			 (goto-char (match-beginning 0))
 			 (bounds-of-thing-at-point 'url)))
-	       (s (car bounds))
-	       (e (cdr bounds))
+	       (s (or (car bounds) s))
+	       (e (or (cdr bounds) e))
 	       this-overlay)
 	  (when (or (not goto-address-prog-mode)
 		    ;; This tests for both comment and string
@@ -239,13 +241,10 @@ using `browse-url-secondary-browser-function' instead."
   (interactive (list last-input-event))
   (save-excursion
     (if event (posn-set-point (event-end event)))
-    (let ((address (save-excursion (goto-address-find-address-at-point))))
-      (if (and address
-               (save-excursion
-                 (goto-char (previous-single-char-property-change
-                             (point) 'goto-address nil
-                             (line-beginning-position)))
-                 (not (looking-at goto-address-url-regexp))))
+    (let ((address
+           (unless (bounds-of-thing-at-point 'url)
+             (save-excursion (goto-address-find-address-at-point)))))
+      (if address
           (compose-mail address)
         (if-let* ((url (browse-url-url-at-point)))
             (browse-url-button-open-url url)

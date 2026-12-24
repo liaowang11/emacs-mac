@@ -670,8 +670,9 @@ read_minibuf (Lisp_Object map, Lisp_Object initial, Lisp_Object prompt,
   /* Choose the minibuffer window and frame, and take action on them.  */
 
   /* Prepare for restoring the current buffer since choose_minibuf_frame
-     calling Fset_frame_selected_window may change it (Bug#12766).  */
-  record_unwind_protect (restore_buffer, Fcurrent_buffer ());
+     calling Fset_frame_selected_window may change it (Bug#12766).  Make
+     sure the current buffer is still live at that time (Bug#81828).  */
+  record_unwind_current_buffer ();
 
   choose_minibuf_frame ();
   mini_frame = WINDOW_FRAME (XWINDOW (minibuf_window));
@@ -2158,7 +2159,8 @@ STRING and PREDICATE have the same meanings as in `try-completion',
 `all-completions', and `test-completion'.
 
 If FLAG is nil, invoke `try-completion'; if it is t, invoke
-`all-completions'; otherwise invoke `test-completion'.  */)
+`all-completions'; if it is `lambda', invoke `test-completion';
+if it is `metadata', return completion metadata.  */)
   (Lisp_Object string, Lisp_Object predicate, Lisp_Object flag)
 {
   if (NILP (flag))

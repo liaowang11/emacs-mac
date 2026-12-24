@@ -2660,8 +2660,10 @@ font_clear_cache (struct frame *f, Lisp_Object cache,
 			     the font.  */
 			  composition_gstring_cache_clear_font (val);
 			  driver->close_font (font);
+			  ASET (val, FONT_TYPE_INDEX, Qnil);
 			}
 		    }
+		  ASET (entity, FONT_OBJLIST_INDEX, Qnil);
 		  if (driver->free_entity)
 		    driver->free_entity (entity);
 		}
@@ -3038,6 +3040,7 @@ font_close_object (struct frame *f, Lisp_Object font_object)
     return;
   FONT_ADD_LOG ("close", font_object, Qnil);
   font->driver->close_font (font);
+  ASET (font_object, FONT_TYPE_INDEX, Qnil);
 #ifdef HAVE_WINDOW_SYSTEM
   eassert (FRAME_DISPLAY_INFO (f)->n_fonts);
   FRAME_DISPLAY_INFO (f)->n_fonts--;
@@ -4260,7 +4263,9 @@ for the specific meanings as below:
   if (idx >= 0 && idx < FONT_EXTRA_INDEX)
     return AREF (font, idx);
   val = Fassq (key, AREF (font, FONT_EXTRA_INDEX));
-  if (NILP (val) && FONT_OBJECT_P (font))
+  if (NILP (val) && FONT_OBJECT_P (font)
+      /* Font must be open.  */
+      && !NILP (AREF (font, FONT_TYPE_INDEX)))
     {
       struct font *fontp = XFONT_OBJECT (font);
 
@@ -4642,19 +4647,39 @@ GSTRING.  */)
   font_object = LGSTRING_FONT (gstring);
   CHECK_FONT_OBJECT (font_object);
   font = XFONT_OBJECT (font_object);
-  if (! font->driver->shape)
+  /* Font must be open.  */
+  if (NILP (AREF (font_object, FONT_TYPE_INDEX)) || ! font->driver->shape)
     return Qnil;
 
-  /* Try at most three times with larger gstring each time.  */
-  for (i = 0; i < 3; i++)
+  /* Try at most six times with larger gstring each time.  If the
+     backend (such as HarfBuzz) reports the required size as a negative
+     fixnum, resize directly to that size.  Otherwise, if the backend
+     (such as Uniscribe) returns nil without knowing the required size,
+     double the buffer on each retry.  Increasing the retry limit to six
+     provides enough headroom for complex fonts that expand a few
+     characters into dozens of glyphs (bug#82129).  */
+  for (i = 0; i < 6; i++)
     {
       n = font->driver->shape (gstring, direction);
       if (FIXNUMP (n))
-	break;
+	{
+	  ptrdiff_t n_glyphs = XFIXNUM (n);
+	  if (n_glyphs == 0)
+	    return Qnil;
+	  if (n_glyphs > 0)
+	    break;
+
+	  ptrdiff_t needed_size = - n_glyphs;
+	  ptrdiff_t incr = needed_size - LGSTRING_GLYPH_LEN (gstring);
+	  if (incr <= 0)
+	    return Qnil;
+	  gstring = larger_vector (gstring, incr, -1);
+	  continue;
+	}
       gstring = larger_vector (gstring,
 			       LGSTRING_GLYPH_LEN (gstring), -1);
     }
-  if (i == 3 || XFIXNUM (n) == 0)
+  if (i == 6)
     return Qnil;
   if (XFIXNUM (n) < LGSTRING_GLYPH_LEN (gstring))
     LGSTRING_SET_GLYPH (gstring, XFIXNUM (n), Qnil);
@@ -4716,7 +4741,9 @@ where
   CHECK_FONT_OBJECT (font_object);
   CHECK_CHARACTER (character);
   font = XFONT_OBJECT (font_object);
-  if (! font->driver->get_variation_glyphs)
+  /* Font must be open.  */
+  if (NILP (AREF (font_object, FONT_TYPE_INDEX))
+      || ! font->driver->get_variation_glyphs)
     return Qnil;
   n = font->driver->get_variation_glyphs (font, XFIXNUM (character), variations);
   if (! n)
@@ -5168,6 +5195,8 @@ glyph-string.  */)
 
   check_otf_features (otf_features);
   CHECK_FONT_OBJECT (font_object);
+  if (NILP (AREF (font_object, FONT_TYPE_INDEX)))
+    signal_error ("Font is closed: ", font_object);
   font = XFONT_OBJECT (font_object);
   if (! font->driver->otf_drive)
     error ("Font backend %s can't drive OpenType GSUB table",
@@ -5216,6 +5245,8 @@ corresponding character.  */)
   Lisp_Object alternates;
   int i, num;
 
+  if (NILP (AREF (font_object, FONT_TYPE_INDEX)))
+    signal_error ("Font is closed: ", font_object);
   if (! font->driver->otf_drive)
     error ("Font backend %s can't drive OpenType GSUB table",
 	   SDATA (SYMBOL_NAME (font->driver->type)));
@@ -5327,6 +5358,8 @@ If the font is not OpenType font, CAPABILITY is nil.  */)
   (Lisp_Object font_object)
 {
   struct font *font = CHECK_FONT_GET_OBJECT (font_object);
+  if (NILP (AREF (font_object, FONT_TYPE_INDEX)))
+    signal_error ("Font is closed: ", font_object);
   return CALLN (Fvector,
 		AREF (font_object, FONT_NAME_INDEX),
 		AREF (font_object, FONT_FILE_INDEX),
@@ -5351,7 +5384,10 @@ FRAME defaults to the selected frame if it is nil or omitted.  */)
   (Lisp_Object font, Lisp_Object ch, Lisp_Object frame)
 {
   struct frame *f;
-  CHECK_FONT (font);
+  if (!(FONT_ENTITY_P (font) || FONT_OBJECT_P (font)))
+    wrong_type_argument (Qfont_entity_or_font_object, font);
+  if (NILP (AREF (font, FONT_TYPE_INDEX)))
+    signal_error ("Font is closed: ", font);
   CHECK_CHARACTER (ch);
 
   if (NILP (frame))
@@ -5399,6 +5435,10 @@ character.  */)
   struct font *font = CHECK_FONT_GET_OBJECT (font_object);
   ptrdiff_t len;
   Lisp_Object *chars;
+
+  if (NILP (AREF (font_object, FONT_TYPE_INDEX)))
+    signal_error ("Font is closed: ", font_object);
+
   USE_SAFE_ALLOCA;
 
   if (NILP (object))
@@ -5673,7 +5713,8 @@ If the named font cannot be opened and loaded, return nil.  */)
 
       font_object = ! NILP (entity) ? font_open_entity (f, entity, 0) : Qnil;
     }
-  if (NILP (font_object))
+  /* Font must be open.  */
+  if (NILP (font_object) || NILP (AREF (font_object, FONT_TYPE_INDEX)))
     return Qnil;
   font = XFONT_OBJECT (font_object);
 
@@ -5908,6 +5949,7 @@ syms_of_font (void)
 
   DEFSYM (Qfont_extra_type, "font-extra-type");
   DEFSYM (Qfont_driver_superseded_by, "font-driver-superseded-by");
+  DEFSYM (Qfont_entity_or_font_object, "font-entity-or-font-object");
 
   scratch_font_spec = Ffont_spec (0, NULL);
   staticpro (&scratch_font_spec);

@@ -119,7 +119,8 @@ enum no_color_bit
   NC_DIM		 = 1 << 4,
   NC_BOLD		 = 1 << 5,
   NC_STRIKE_THROUGH	 = 1 << 6,
-  NC_PROTECT		 = 1 << 7
+  NC_PROTECT		 = 1 << 7,
+  NC_OVERLINE		 = 1 << 8
 };
 
 /* internal state */
@@ -2154,6 +2155,10 @@ turn_on_face (struct frame *f, struct face *face)
       && MAY_USE_WITH_COLORS_P (tty, NC_STRIKE_THROUGH))
     OUTPUT1_IF (tty, tty->TS_enter_strike_through_mode);
 
+  if (face->tty_overline_p
+      && MAY_USE_WITH_COLORS_P (tty, NC_OVERLINE))
+    OUTPUT1_IF (tty, tty->TS_enter_overline_mode);
+
   if (tty->TN_max_colors > 0)
     {
       const char *ts;
@@ -2202,13 +2207,14 @@ turn_off_face (struct frame *f, struct face *face)
   if (tty->TS_exit_attribute_mode)
     {
       /* Capability "me" will turn off appearance modes double-bright,
-	 half-bright, reverse-video, standout, underline.  It may or
-	 may not turn off alt-char-mode.  */
+	 half-bright, reverse-video, standout, underline, overline,
+	 strike-through.  It may or may not turn off alt-char-mode.  */
       if (face->tty_bold_p
 	  || face->tty_italic_p
 	  || face->tty_reverse_p
 	  || face->underline
-	  || face->tty_strike_through_p)
+	  || face->tty_strike_through_p
+	  || face->tty_overline_p)
 	{
 	  OUTPUT1_IF (tty, tty->TS_exit_attribute_mode);
 	  if (strcmp (tty->TS_exit_attribute_mode, tty->TS_end_standout_mode) == 0)
@@ -2262,6 +2268,9 @@ tty_capable_p (struct tty_display_info *tty, unsigned int caps)
   TTY_CAPABLE_P_TRY (tty,
 		     TTY_CAP_STRIKE_THROUGH, tty->TS_enter_strike_through_mode,
 		     NC_STRIKE_THROUGH);
+  TTY_CAPABLE_P_TRY (tty,
+		     TTY_CAP_OVERLINE,    tty->TS_enter_overline_mode,
+		     NC_OVERLINE);
 
   /* We can do it!  */
   return 1;
@@ -2481,6 +2490,27 @@ TERMINAL does not refer to a text terminal.  */)
 
   if (t->type == output_termcap)
     t->display_info.tty->TS_enter_underline_mode = 0;
+  return Qnil;
+}
+
+DEFUN ("tty-enable-overline", Ftty_enable_overline, Stty_enable_overline, 1, 2, 0,
+       doc: /* Enable or disable overline support in TERMINAL.
+This is used to override terminfo data for terminals that do not
+accurately state the Smol (overline) string capability.
+
+When FLAG is non-nil enable overline support, when FLAG is nil disable
+overline support.  When this function enables overline support, Emacs
+will always use the SGR 53 escape sequence regardless of what is in the
+terminfo database.  This function has no effect if used on a non-tty
+terminal.  */)
+  (Lisp_Object flag, Lisp_Object terminal)
+{
+  struct terminal *t = decode_live_terminal (terminal);
+  if (t->type == output_termcap)
+    {
+      t->display_info.tty->TS_enter_overline_mode =
+	(NILP (flag) ? NULL : "\033[53m");
+    }
   return Qnil;
 }
 
@@ -3206,7 +3236,6 @@ tty_menu_make_room (tty_menu *menu)
     {
       ptrdiff_t allocated = menu->allocated;
       menu->text = xpalloc (menu->text, &allocated, 1, -1, sizeof *menu->text);
-      menu->text = xrealloc (menu->text, allocated * sizeof *menu->text);
       menu->submenu = xrealloc (menu->submenu,
 				allocated * sizeof *menu->submenu);
       menu->panenumber = xrealloc (menu->panenumber,
@@ -3264,9 +3293,10 @@ mouse_get_xy (int *x, int *y)
 {
   Lisp_Object mouse = mouse_position (tty_menu_calls_mouse_position_function);
 
-  struct frame *f = XFRAME (XCAR (mouse));
+  /* The car of MOUSE could be nil, e.g. if X/Y are outside the TTY frame.  */
+  struct frame *f = FRAMEP (XCAR (mouse)) ? XFRAME (XCAR (mouse)) : NULL;
   struct frame *sf = SELECTED_FRAME ();
-  if (f == sf || frame_ancestor_p (sf, f))
+  if (f && (f == sf || frame_ancestor_p (sf, f)))
     {
       Lisp_Object lmx = XCAR (XCDR (mouse)), lmy = XCDR (XCDR (mouse));
       if (FIXNUMP (lmx) && FIXNUMP (lmy))
@@ -3508,6 +3538,14 @@ typedef enum {
   MI_SCROLL_BACK    = 5
 } mi_result;
 
+static Lisp_Object
+read_menu_error (Lisp_Object error_val)
+{
+  add_to_log ("Error in reading TTY menu commands: %s",
+	      Ferror_message_string (error_val));
+  return Qnil;
+}
+
 /* Read user input and return X and Y coordinates where that input
    puts us.  We only consider mouse movement and click events, and
    keyboard movement commands; the rest are ignored.  */
@@ -3534,7 +3572,12 @@ read_menu_input (struct frame *sf, int *x, int *y, int min_y, int max_y,
       /* We want mouse movements be reported by read_menu_command.  */
       track_mouse = Qt;
       do {
-	cmd = read_menu_command ();
+	/* This function and our callers set all kinds of flags, like
+	   Vinhibit_redisplay and tty->showing_menu, so we cannot allow
+	   non-local exits from read_menu_command (which could happen if
+	   read_key_sequence runs Lisp that signals an error), because
+	   we will then fail to restore these flags.  */
+	cmd = internal_condition_case (read_menu_command, Qt, read_menu_error);
       } while (NILP (cmd));
       tty->showing_menu = 0;
       track_mouse = old_track_mouse;
@@ -3601,7 +3644,6 @@ tty_menu_activate (tty_menu *menu, int *pane, int *selidx,
   Lisp_Object selectface;
   int first_item = 0;
   int col, row;
-  Lisp_Object prev_inhibit_redisplay = Vinhibit_redisplay;
   USE_SAFE_ALLOCA;
 
   /* Don't allow non-positive x0 and y0, lest the menu will wrap
@@ -3647,7 +3689,8 @@ tty_menu_activate (tty_menu *menu, int *pane, int *selidx,
   /* Inhibit redisplay for as long as the menu is active, to avoid
      messing the screen if some timer calls sit-for or a similar
      function.  */
-  Vinhibit_redisplay = Qt;
+  specpdl_ref count = SPECPDL_INDEX ();
+  specbind (Qinhibit_redisplay, Qt);
 
   /* Force update of the current frame, so that the desired and the
      current matrices are identical.  */
@@ -3695,6 +3738,15 @@ tty_menu_activate (tty_menu *menu, int *pane, int *selidx,
       int max_y = min (min_y + state[0].menu->count, FRAME_TOTAL_LINES (sf) - 1) - 1;
 
       input_status = read_menu_input (sf, &x, &y, min_y, max_y, &first_time);
+      /* If the menu's frame is no longer alive, we must terminate the
+         menu at once, because the frame's glyph matrices are no longer
+         valid.  This can happen if someone forcefully closes or deletes
+         the frame's terminal while we were waiting for menu input.  */
+      if (!FRAME_LIVE_P (sf))
+	{
+          result = TTYM_NO_SELECT;
+          goto immediate_exit;
+	}
       if (input_status)
 	{
 	  leave = 1;
@@ -3825,12 +3877,15 @@ tty_menu_activate (tty_menu *menu, int *pane, int *selidx,
 
   sf->mouse_moved = 0;
   screen_update (sf, state[0].screen_behind);
-  while (statecount--)
-    free_saved_screen (state[statecount].screen_behind);
   tty_show_cursor (tty);	/* Turn cursor back on.  */
   fflush (tty->output);
 
-/* Clean up any mouse events that are waiting inside Emacs event queue.
+ immediate_exit:
+
+  while (statecount--)
+    free_saved_screen (state[statecount].screen_behind);
+
+  /* Clean up any mouse events that are waiting inside Emacs event queue.
      These events are likely to be generated before the menu was even
      displayed, probably because the user pressed and released the button
      (which invoked the menu) too quickly.  If we don't remove these events,
@@ -3838,8 +3893,8 @@ tty_menu_activate (tty_menu *menu, int *pane, int *selidx,
   discard_mouse_events ();
   if (!kbd_buffer_events_waiting ())
     clear_input_pending ();
+  unbind_to (count, Qnil);
   SAFE_FREE ();
-  Vinhibit_redisplay = prev_inhibit_redisplay;
   return result;
 }
 
@@ -4651,10 +4706,14 @@ use the Bourne shell command 'TERM=...; export TERM' (C-shell:\n\
   tty->TS_enter_strike_through_mode = tigetstr ("smxx");
   if (tty->TS_enter_strike_through_mode == (char *) (intptr_t) {-1})
     tty->TS_enter_strike_through_mode = NULL;
+  tty->TS_enter_overline_mode = tigetstr ("Smol");
+  if (tty->TS_enter_overline_mode == (char *) (intptr_t) {-1})
+    tty->TS_enter_overline_mode = NULL;
 #else
   /* FIXME: Is calling tgetstr here for non-terminfo case correct,
      even though "smxx" is more than 2 characters?  */
   tty->TS_enter_strike_through_mode = tgetstr ("smxx", address);
+  tty->TS_enter_overline_mode = tgetstr ("Smol", address);
 #endif
 
   MultiUp (tty) = tgetstr ("UP", address);
@@ -4792,6 +4851,9 @@ use the Bourne shell command 'TERM=...; export TERM' (C-shell:\n\
     tty->TS_enter_italic_mode = "\x1b[3m";
     tty->TS_enter_strike_through_mode = "\x1b[9m";
     tty->TS_enter_underline_mode = "\x1b[4m";
+    tty->TF_set_underline_style = "\x1b[4:%um";
+    tty->TF_set_underline_color = "\x1b[58:2::%lu:%lu:%lum";
+    tty->TS_enter_overline_mode = "\x1b[53m";
     tty->TS_enter_reverse_mode = "\x1b[7m";
     tty->TS_exit_attribute_mode = "\x1b[0m";
 
@@ -5382,6 +5444,7 @@ terminal emulators.  */);
   defsubr (&Stty_display_color_p);
   defsubr (&Stty_display_color_cells);
   defsubr (&Stty_no_underline);
+  defsubr (&Stty_enable_overline);
   defsubr (&Stty_type);
   defsubr (&Scontrolling_tty_p);
   defsubr (&Stty_top_frame);
@@ -5438,4 +5501,5 @@ terminal emulators.  */);
   DEFSYM (Qresume_tty_functions, "resume-tty-functions");
   DEFSYM (Qtty_menu_disabled_face, "tty-menu-disabled-face");
   DEFSYM (Qtty_menu_enabled_face, "tty-menu-enabled-face");
+  DEFSYM (Qtty_kitty_kbd_proto, "tty-kitty-kbd-proto");
 }

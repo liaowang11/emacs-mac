@@ -610,6 +610,9 @@ BODY is the test body."
 (defun treesit--ert-pred-last-sibling (node)
   (null (treesit-node-next-sibling node t)))
 
+(defun treesit--ert-pred-error (_node)
+  (error "Error from tree-sitter predicate"))
+
 (ert-deftest treesit-query-api ()
   "Tests for query API."
   (skip-unless (treesit-language-available-p 'json))
@@ -673,6 +676,27 @@ BODY is the test body."
                (treesit-pattern-expand "a\nb\rc\td\0e\"f\1g\\h\fi")
                "\"a\\nb\\rc\\td\\0e\\\"f\1g\\\\h\fi\"")))))
 
+(ert-deftest treesit-query-predicate-nonlocal-exit ()
+  "Test cleanup after a query predicate exits nonlocally."
+  (skip-unless (treesit-language-available-p 'json))
+  (let ((source-buffer (generate-new-buffer " *treesit-query-source*")))
+    (unwind-protect
+        (let (root-node)
+          (with-current-buffer source-buffer
+            (insert "[1]")
+            (setq root-node
+                  (treesit-parser-root-node
+                   (treesit-parser-create 'json))))
+          (with-temp-buffer
+            (let ((caller-buffer (current-buffer)))
+              (should-error
+               (treesit-query-capture
+                root-node
+                "((number) @number
+                  (#pred? treesit--ert-pred-error @number))"))
+              (should (eq (current-buffer) caller-buffer)))))
+      (kill-buffer source-buffer))))
+
 (ert-deftest treesit-query-node-only-and-grouped ()
   "Tests for query API."
   (skip-unless (treesit-language-available-p 'json))
@@ -707,17 +731,23 @@ BODY is the test body."
   "Tests for query API."
   (skip-unless (treesit-language-available-p 'json))
   (with-temp-buffer
-    (insert "[1,2,{\"name\": \"Bob\"},3]")
-    (treesit-parser-create 'json)
+    (set-buffer-multibyte t)
+    (insert "[\"\x10000\",1,2,{\"name\": \"Bob\"},3]")
+    (let ((parser (treesit-parser-create 'json)))
 
-    ;; Test marker.
-    (let* ((beg (point-min-marker))
-           (end (point-max-marker))
-           (res (treesit-query-capture 'json '((number) @num) beg end)))
-      (should (equal (length res) 3)))
+      ;; Test marker.
+      (let* ((beg (point-min-marker))
+             (end (point-max-marker))
+             (res (treesit-query-capture 'json '((number) @num) beg end)))
+        (should (equal (length res) 3)))
 
-    ;; Test out-of-range.
-    (should-error (treesit-query-capture 'json '((number) @num) -1 1))))
+      ;; Test out-of-range.
+      (should-error (treesit-query-capture 'json '((number) @num) -1 1))
+
+      ;; Test byte position calculation.
+      (with-temp-buffer
+        (insert "[1,2]")
+        (should (treesit-query-capture parser '("\"" @q) 4 5))))))
 
 ;;; Narrow
 

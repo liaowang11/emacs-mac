@@ -410,8 +410,27 @@ pgtk_raise_frame (struct frame *f)
      It does not work for child frames on X, and it does not work
      on Wayland too. */
   block_input ();
+
+  /* If the frame is a Wayland window, get the activation token from the
+     'activation-token' frame parameter, and pass it to GDK.  On
+     Wayland, the "startup id" is the activation token, and the Wayland
+     specific backend function sends the token to the compositor using
+     the XDG Activation protocol.  */
   if (FRAME_VISIBLE_P (f))
-    gdk_window_raise (gtk_widget_get_window (FRAME_WIDGET (f)));
+    {
+      GdkWindow *window = gtk_widget_get_window (FRAME_WIDGET (f));
+      if (GDK_IS_WAYLAND_WINDOW (window))
+        {
+          Lisp_Object tmp = Fframe_parameter (selected_frame, Qactivation_token);
+
+          if (STRINGP (tmp))
+            {
+              gchar *token = SSDATA (tmp);
+              gdk_window_set_startup_id (window, token);
+            }
+        }
+      gdk_window_raise (window);
+    }
   unblock_input ();
 }
 
@@ -2089,9 +2108,9 @@ pgtk_draw_horizontal_wave (struct frame *f, unsigned long color, int x, int y,
 }
 
 static void
-pgtk_draw_underwave (struct glyph_string *s, unsigned long color)
+pgtk_draw_underwave (struct glyph_string *s, unsigned long color, int thickness)
 {
-  int wave_height = 3, wave_length = 2;
+  int wave_height = 3 * thickness, wave_length = 2 * thickness;
 
   pgtk_draw_horizontal_wave (s->f, color, s->x, s->ybase - wave_height + 3,
 			     s->width, wave_height, wave_length);
@@ -2204,8 +2223,8 @@ pgtk_draw_glyph_string_bg_rect (struct glyph_string *s, int x, int y, int w,
 
 static void
 pgtk_cr_draw_image (struct frame *f, Emacs_GC *gc, cairo_pattern_t *image,
-		    int src_x, int src_y, int width, int height,
-		    int dest_x, int dest_y, bool overlay_p)
+		    cairo_surface_t *surface, int src_x, int src_y, int width,
+		    int height, int dest_x, int dest_y, bool overlay_p)
 {
   cairo_t *cr = pgtk_begin_cr_clip (f);
 
@@ -2220,12 +2239,17 @@ pgtk_cr_draw_image (struct frame *f, Emacs_GC *gc, cairo_pattern_t *image,
 
   cairo_translate (cr, dest_x - src_x, dest_y - src_y);
 
-  cairo_surface_t *surface;
-  cairo_pattern_get_surface (image, &surface);
-  cairo_format_t format = cairo_image_surface_get_format (surface);
+  cairo_surface_t *image_surface;
+  cairo_pattern_get_surface (image, &image_surface);
+  cairo_format_t format = cairo_image_surface_get_format (image_surface);
+
   if (format != CAIRO_FORMAT_A8 && format != CAIRO_FORMAT_A1)
     {
-      cairo_set_source (cr, image);
+      if (surface)
+	cairo_set_source_surface (cr, surface, 0, 0);
+      else
+	cairo_set_source (cr, image);
+
       cairo_fill (cr);
     }
   else
@@ -2264,7 +2288,7 @@ pgtk_draw_image_foreground (struct glyph_string *s)
     {
       cairo_t *cr = pgtk_begin_cr_clip (s->f);
       pgtk_set_glyph_string_clipping (s, cr);
-      pgtk_cr_draw_image (s->f, &s->xgcv, s->img->cr_data,
+      pgtk_cr_draw_image (s->f, &s->xgcv, s->img->cr_data, s->img->cr_surface,
 			  s->slice.x, s->slice.y, s->slice.width, s->slice.height,
 			  x, y, true);
       if (!s->img->mask)
@@ -2626,6 +2650,15 @@ pgtk_draw_glyph_string (struct glyph_string *s)
 
   if (!s->for_overlaps)
     {
+      struct font *font = font_for_underline_metrics (s);
+      unsigned long scaled_thickness;
+
+      /* Get the underline thickness.  Default is 1 pixel.  */
+      if (font && font->underline_thickness > 0)
+	scaled_thickness = font->underline_thickness;
+      else
+	scaled_thickness = 1;
+
       /* Draw relief if not yet drawn.  */
       if (!relief_drawn_p && s->face->box != FACE_NO_BOX)
 	pgtk_draw_glyph_string_box (s);
@@ -2633,16 +2666,18 @@ pgtk_draw_glyph_string (struct glyph_string *s)
       /* Draw underline.  */
       if (s->face->underline)
 	{
+	  unsigned long thickness = (underline_line_scaling_flag
+				     ? scaled_thickness : 1);
 	  if (s->face->underline == FACE_UNDERLINE_WAVE)
 	    {
 	      if (s->face->underline_defaulted_p)
-		pgtk_draw_underwave (s, s->xgcv.foreground);
+		pgtk_draw_underwave (s, s->xgcv.foreground, thickness);
 	      else
-		pgtk_draw_underwave (s, s->face->underline_color);
+		pgtk_draw_underwave (s, s->face->underline_color, thickness);
 	    }
 	  else if (s->face->underline >= FACE_UNDERLINE_SINGLE)
 	    {
-	      unsigned long thickness, position;
+	      unsigned long position;
 	      unsigned long foreground;
 
 	      if (s->prev
@@ -2659,13 +2694,6 @@ pgtk_draw_glyph_string (struct glyph_string *s)
 		}
 	      else
 		{
-		  struct font *font = font_for_underline_metrics (s);
-
-		  /* Get the underline thickness.  Default is 1 pixel.  */
-		  if (font && font->underline_thickness > 0)
-		    thickness = font->underline_thickness;
-		  else
-		    thickness = 1;
 		  if ((x_underline_at_descent_line
 		       || s->face->underline_at_descent_line_p))
 		    position = ((s->height - thickness)
@@ -2727,7 +2755,7 @@ pgtk_draw_glyph_string (struct glyph_string *s)
       /* Draw overline.  */
       if (s->face->overline_p)
 	{
-	  unsigned long dy = 0, h = 1;
+	  unsigned long dy = 0, h = overline_line_scaling_flag ? scaled_thickness : 1;
 
 	  if (s->face->overline_color_defaulted_p)
 	    pgtk_fill_rectangle (s->f, s->xgcv.foreground, s->x, s->y + dy,
@@ -2749,7 +2777,7 @@ pgtk_draw_glyph_string (struct glyph_string *s)
 	  int glyph_height = s->first_glyph->ascent + s->first_glyph->descent;
 	  /* Strike-through width and offset from the glyph string's
 	     top edge.  */
-          unsigned long h = 1;
+          unsigned long h = strike_through_line_scaling_flag ? scaled_thickness : 1;
           unsigned long dy = (glyph_height - h) / 2;
 
 	  if (s->face->strike_through_color_defaulted_p)
@@ -3134,6 +3162,16 @@ pgtk_scroll_run (struct window *w, struct run *run)
 	height = bottom_y - from_y;
       else
 	height = run->height;
+
+      /* Don't draw over the display parts above if destination is off
+         the top of the current window.  */
+      if (to_y < y)
+	{
+	  int d = y - to_y;
+	  height -= d;
+	  to_y += d;
+	  from_y += d;
+	}
     }
   else
     {
@@ -3671,7 +3709,7 @@ pgtk_draw_fringe_bitmap (struct window *w, struct glyph_row *row,
 			   : FRAME_X_OUTPUT (f)->cursor_color)
 			: face->foreground);
       gcv.background = face->background;
-      pgtk_cr_draw_image (f, &gcv, fringe_bmp[p->which], 0, p->dh,
+      pgtk_cr_draw_image (f, &gcv, fringe_bmp[p->which], NULL, 0, p->dh,
 			  p->wd, p->h, p->x, p->y, p->overlay_p);
     }
 
@@ -5910,6 +5948,9 @@ note_mouse_movement (struct frame *frame,
       frame->mouse_moved = true;
       dpyinfo->last_mouse_scroll_bar = NULL;
       note_mouse_highlight (frame, -1, -1);
+      /* Invalidate the area if the frame widget, marking it as
+         needing a redraw (Bug#80221).  */
+      gtk_widget_queue_draw (FRAME_GTK_WIDGET (frame));
       dpyinfo->last_mouse_glyph_frame = NULL;
       frame->last_mouse_device
 	= pgtk_get_device_for_event (FRAME_DISPLAY_INFO (frame),
@@ -5927,6 +5968,9 @@ note_mouse_movement (struct frame *frame,
       frame->mouse_moved = true;
       dpyinfo->last_mouse_scroll_bar = NULL;
       note_mouse_highlight (frame, event->x, event->y);
+      /* Invalidate the area if the frame widget, marking it as
+         needing a redraw (Bug#80221).  */
+      gtk_widget_queue_draw (FRAME_GTK_WIDGET (frame));
       /* Remember which glyph we're now on.  */
       remember_mouse_glyph (frame, event->x, event->y, r);
       dpyinfo->last_mouse_glyph_frame = frame;
@@ -7487,6 +7531,7 @@ syms_of_pgtkterm (void)
   DEFSYM (Qmove, "move");
   DEFSYM (Qlink, "link");
   DEFSYM (Qprivate, "private");
+  DEFSYM (Qactivation_token, "activation-token");
 
   Fput (Qalt, Qmodifier_value, make_fixnum (alt_modifier));
   Fput (Qhyper, Qmodifier_value, make_fixnum (hyper_modifier));

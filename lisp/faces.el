@@ -48,7 +48,8 @@ the terminal-initialization file to be loaded."
     ("vt420" . "vt200")
     ("alacritty" . "xterm")
     ("foot" . "xterm")
-    ("contour" . "xterm"))
+    ("contour" . "xterm")
+    ("xterm-ghostty" . "ghostty"))
   "Alist of terminal type aliases.
 Entries are of the form (TYPE . ALIAS), where both elements are strings.
 This means to treat a terminal of type TYPE as if it were of type ALIAS."
@@ -516,6 +517,7 @@ FACES may be either a single face or a list of faces.
 
 (defmacro face-attribute-specified-or (value &rest body)
   "Return VALUE or, if it's `unspecified', the result of evaluating BODY."
+  (declare (debug t))
   (let ((temp (make-symbol "value")))
     `(let ((,temp ,value))
        (if (not (eq ,temp 'unspecified))
@@ -1716,7 +1718,7 @@ function for defining FACE and recalculating its attributes."
       (put face 'face-override-spec nil))
   ;; If we reset the face based on its custom spec, it is unmodified
   ;; as far as Custom is concerned.
-  (unless (eq face 'face-override-spec)
+  (unless (eq spec-type 'face-override-spec)
     (put face 'face-modified nil))
   ;; Initialize the face if it does not exist, then recalculate.
   (make-empty-face face)
@@ -2265,7 +2267,9 @@ the X resource \"reverseVideo\" is present, handle that."
 
           (if (null visibility-spec)
 	      (make-frame-visible frame)
-	    (modify-frame-parameters frame (list visibility-spec)))
+            (if (or (cdr visibility-spec)
+                    (not (assoc-default 'parent-frame params)))
+	        (modify-frame-parameters frame (list visibility-spec))))
 	  (setq success t))
       (unless success
 	(delete-frame frame)))
@@ -2333,6 +2337,7 @@ If PARAMETERS contains a `reverse' parameter, handle that."
           (unless (terminal-parameter frame 'terminal-initted)
             (set-terminal-parameter frame 'terminal-initted t)
             (set-locale-environment nil frame)
+            (tty-register-default-colors frame)
             (tty-run-terminal-initialization frame nil t))
 	  (frame-set-background-mode frame t)
 	  (face-set-after-frame-default frame parameters)
@@ -2788,6 +2793,15 @@ Use the face `mode-line-highlight' for features that can be selected."
   :group 'mode-line-faces
   :group 'basic-faces)
 
+(defface mode-line-recursive-edit
+  '((t :inherit font-lock-warning-face))
+  "Face used for the recursive edit indicator in the mode line.
+This is the face applied to the \"[\" and \"]\" brackets that appear
+around the modes in the mode line when Emacs is in a recursive edit."
+  :version "32.1"
+  :group 'mode-line-faces
+  :group 'basic-faces)
+
 (defface header-line
   '((default
      :inherit mode-line)
@@ -2826,6 +2840,12 @@ Use the face `mode-line-highlight' for features that can be selected."
 (defface header-line-highlight '((t :inherit mode-line-highlight))
   "Basic header line face for highlighting."
   :version "28.1"
+  :group 'basic-faces)
+
+(defface header-line-emphasis '((t :inherit mode-line-emphasis))
+  "Face used to emphasize certain header line features.
+Use the face `header-line-highlight' for features that can be selected."
+  :version "32.1"
   :group 'basic-faces)
 
 (defface header-line-active

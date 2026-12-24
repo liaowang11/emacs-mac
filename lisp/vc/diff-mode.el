@@ -252,7 +252,9 @@ buffers."
   "u" #'diff-revert-and-kill-hunk
   ;; `diff-revert-and-kill-hunk' is the `diff-mode' analogue of what '@'
   ;; does in VC-Dir, so give it the same short binding.
-  "@" #'diff-revert-and-kill-hunk)
+  "@" #'diff-revert-and-kill-hunk
+  ;; Doesn't ask for confirmation but should be harmless.
+  "f" #'diff-goto-old-source)
 
 (defvar-keymap diff-mode-map
   :doc "Keymap for `diff-mode'.  See also `diff-mode-shared-map'."
@@ -381,7 +383,7 @@ well."
   '((((class color) (min-colors 88) (background light))
      :background "grey85" :extend t)
     (((class color) (min-colors 88) (background dark))
-     :background "grey45" :extend t)
+     :background "grey25" :extend t)
     (((class color))
      :foreground "blue1" :weight bold :extend t)
     (t :weight bold :extend t))
@@ -391,7 +393,7 @@ well."
   '((((class color) (min-colors 88) (background light))
      :background "grey75" :weight bold :extend t)
     (((class color) (min-colors 88) (background dark))
-     :background "grey60" :weight bold :extend t)
+     :background "grey40" :weight bold :extend t)
     (((class color))
      :foreground "cyan" :weight bold :extend t)
     (t :weight bold :extend t))			; :height 1.3
@@ -413,7 +415,7 @@ well."
     (((class color) (min-colors 88) (background light))
      :background "#ffdddd" :extend t)
     (((class color) (min-colors 88) (background dark))
-     :background "#553333" :extend t)
+     :background "#331111" :extend t)
     (((class color))
      :foreground "red" :extend t))
   "`diff-mode' face used to highlight removed lines.")
@@ -426,7 +428,7 @@ well."
     (((class color) (min-colors 88) (background light))
      :background "#ddffdd" :extend t)
     (((class color) (min-colors 88) (background dark))
-     :background "#335533" :extend t)
+     :background "#113311" :extend t)
     (((class color))
      :foreground "green" :extend t))
   "`diff-mode' face used to highlight added lines.")
@@ -437,7 +439,7 @@ well."
     (((class color) (min-colors 88) (background light))
      :background "#ffffaa" :extend t)
     (((class color) (min-colors 88) (background dark))
-     :background "#888833" :extend t)
+     :background "#555500" :extend t)
     (((class color))
      :foreground "yellow" :extend t))
   "`diff-mode' face used to highlight changed lines."
@@ -1402,8 +1404,9 @@ else cover the whole buffer."
                   ;; a single entry that uses diff-context->unified to do
                   ;; the work.
 		  (setq buffer-undo-list
-			(cons (list 'apply (- old-end end) start (point-max)
-				    'diff-context->unified start (point-max))
+			(cons (list 'apply (- old-end end)
+                                    (cons start (point-max))
+                                    'diff-context->unified)
 			      old-undo)))))))))))
 
 (defun diff-context->unified (start end &optional to-context)
@@ -1500,8 +1503,9 @@ With a prefix argument, convert unified format to context format."
                   ;; of undo elements with just a single special one.
                   (unless (or (not reversible) (eq buffer-undo-list t))
                     (setq buffer-undo-list
-                          (cons (list 'apply (- old-end end) pt1 (point)
-                                      'diff-unified->context pt1 (point))
+                          (cons (list 'apply (- old-end end)
+                                      (cons pt1 (point))
+                                      'diff-unified->context)
                                 old-undo)))
                   )))))))))
 
@@ -2510,10 +2514,20 @@ set to nil if non-nil).  When called from Lisp this toggling
 happens when the value of optional argument OTHER-FILE considered
 as a prefix argument has a numeric value bigger than 8.
 
-Under version control, jumping to the old file means jumping to the old
-revision of the file in the manner of \\[vc-revision-other-window], \
-and occurs only when
-point is on an old changed line (i.e. a removed line)."
+Under version control (usually: in a *vc-diff* buffer), by default jump
+to the version of the file in the working tree.  This version of the
+file may be unrelated to the diff's old and new revisions.
+With a prefix argument (when called from Lisp, with optional argument
+OTHER-FILE non-nil), jump to source code corresponding to one of the
+diff's old or new revisions as follows:
+- if point is on an old changed line (i.e. a removed line),
+  jump to the old source file in the manner of \\[vc-revision-other-window]
+- otherwise, jump to the new source file,
+  either by visiting the version of the file in the working tree
+  (when the new source file is the working tree's),
+  or in the manner of \\[vc-revision-other-window].
+`diff-jump-to-old-file' non-nil and a prefix argument bigger than 8 are
+as above."
   (interactive (list current-prefix-arg last-input-event))
   ;; When pointing at a removal line, we probably want to jump to
   ;; the old location, and else to the new (i.e. as if reverting).
@@ -2526,6 +2540,21 @@ point is on an old changed line (i.e. a removed line)."
       (pop-to-buffer buf)
       (goto-char (+ (car pos) (cdr src)))
       (when buffer (next-error-found buffer (current-buffer))))))
+
+(defun diff-goto-old-source ()
+  "Like `diff-goto-source', but with `diff-jump-to-old-file' always non-nil.
+Jump to corresponding line of the old source file.
+Under version control (usually: in a *vc-diff* buffer), jump to source
+code corresponding to one of the diff's old or new revisions as follows:
+- if point is on an old changed line (i.e. a removed line),
+  jump to the old source file in the manner of \\[vc-revision-other-window]
+- otherwise, jump to the new source file,
+  either by visiting the version of the file in the working tree
+  (when the new source file is the working tree's),
+  or in the manner of \\[vc-revision-other-window]."
+  (interactive)
+  (let ((diff-jump-to-old-file t))
+    (diff-goto-source nil nil)))
 
 (defun diff-kill-ring-save (beg end &optional reverse)
   "Save to `kill-ring' the result of applying diffs in region between BEG and END.
@@ -2677,7 +2706,7 @@ With non-nil prefix arg, re-diff all the hunks."
   '((((class color) (min-colors 88) (background light))
      :background "#ffff55")
     (((class color) (min-colors 88) (background dark))
-     :background "#aaaa22")
+     :background "#888800")
     (t :inverse-video t))
   "Face used for char-based changes shown by `diff-refine-hunk'.")
 
@@ -2689,7 +2718,7 @@ With non-nil prefix arg, re-diff all the hunks."
     (((class color) (min-colors 88) (background light))
      :background "#ffbbbb")
     (((class color) (min-colors 88) (background dark))
-     :background "#882222"))
+     :background "#550000"))
   "Face used for removed characters shown by `diff-refine-hunk'."
   :version "24.3")
 
@@ -2701,7 +2730,7 @@ With non-nil prefix arg, re-diff all the hunks."
     (((class color) (min-colors 88) (background light))
      :background "#aaffaa")
     (((class color) (min-colors 88) (background dark))
-     :background "#228822"))
+     :background "#005500"))
   "Face used for added characters shown by `diff-refine-hunk'."
   :version "24.3")
 
@@ -3259,47 +3288,47 @@ fixed, visit it in a buffer."
         ;; file names include " b/" or " a/".
         ;; FIXME: This prettification throws away all the information
         ;; about the index hashes.
-        (let ((oldfile (or (match-string 4) (match-string 1)))
-              (newfile (or (match-string 5) (match-string 2)))
-              (kind (if (match-beginning 7) " BINARY"
-                      (unless (or (match-beginning 4)
-                                  (match-beginning 5)
-                                  (not (match-beginning 3)))
-                        " empty")))
-              (filemode
-               (cond
-                ((match-beginning 10)
-                 (concat " file with mode " (match-string 10) "  "))
-                ((and (match-beginning 8) (match-beginning 9))
-                 (concat " file (mode changed from "
-                         (match-string 8) " to " (match-string 9) ")  "))
-                (t " file  "))))
-          (add-text-properties
-           (match-beginning 0) (1- (match-end 0))
-           (list 'display
-                 (propertize
-                  (cond
-                   ((match-beginning 3)
-                    (concat (capitalize (match-string 3)) kind filemode
-                            (if (match-beginning 6) newfile oldfile)))
-                   ((and (null (match-string 4)) (match-string 5))
-                    (concat "New " kind filemode newfile))
-                   ((null (match-string 2))
-                    ;; We used to use
-                    ;;     (concat "Deleted" kind filemode oldfile)
-                    ;; here but that misfires for `diff-buffers'
-                    ;; (see 24 Jun 2022 message in bug#54034).
-                    ;; AFAIK if (match-string 2) is nil then so is
-                    ;; (match-string 1), so "Deleted" doesn't sound right,
-                    ;; so better just let the header in plain sight for now.
-                    ;; FIXME: `diff-buffers' should maybe try to better
-                    ;; mimic Git's format with "a/" and "b/" so prettification
-                    ;; can "just work!"
-                    nil)
-                   (t
-                    (concat "Modified" kind filemode oldfile)))
-                  'face '(diff-file-header diff-header))
-                 'font-lock-multiline t))))))
+        (let* ((oldfile (or (match-string 4) (match-string 1)))
+               (newfile (or (match-string 5) (match-string 2)))
+               (kind (if (match-beginning 7) " BINARY"
+                       (unless (or (match-beginning 4)
+                                   (match-beginning 5)
+                                   (not (match-beginning 3)))
+                         " empty")))
+               (filemode
+                (cond
+                 ((match-beginning 10)
+                  (concat " file with mode " (match-string 10) "  "))
+                 ((and (match-beginning 8) (match-beginning 9))
+                  (concat " file (mode changed from "
+                          (match-string 8) " to " (match-string 9) ")  "))
+                 (t " file  ")))
+               (str (cond
+                     ((match-beginning 3)
+                      (concat (capitalize (match-string 3)) kind filemode
+                              (if (match-beginning 6) newfile oldfile)))
+                     ((and (null (match-string 4)) (match-string 5))
+                      (concat "New " kind filemode newfile))
+                     ((null (match-string 2))
+                      ;; We used to use
+                      ;;     (concat "Deleted" kind filemode oldfile)
+                      ;; here but that misfires for `diff-buffers'
+                      ;; (see 24 Jun 2022 message in bug#54034).
+                      ;; AFAIK if (match-string 2) is nil then so is
+                      ;; (match-string 1), so "Deleted" doesn't sound right,
+                      ;; so better just let the header in plain sight for now.
+                      ;; FIXME: `diff-buffers' should maybe try to better
+                      ;; mimic Git's format with "a/" and "b/" so prettification
+                      ;; can "just work!"
+                      nil)
+                     (t
+                      (concat "Modified" kind filemode oldfile)))))
+          (when str
+            (add-text-properties
+             (match-beginning 0) (1- (match-end 0))
+             (list 'display
+                   (propertize str 'face '(diff-file-header diff-header))
+                   'font-lock-multiline t)))))))
   nil)
 
 ;;; Syntax highlighting from font-lock

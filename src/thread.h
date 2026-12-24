@@ -326,6 +326,8 @@ extern void finalize_one_thread (struct thread_state *state);
 extern void finalize_one_mutex (struct Lisp_Mutex *);
 extern void finalize_one_condvar (struct Lisp_CondVar *);
 extern void maybe_reacquire_global_lock (void);
+extern void acquire_global_lock (struct thread_state *);
+extern void release_global_lock (void);
 
 extern void init_threads (void);
 extern void syms_of_threads (void);
@@ -336,8 +338,13 @@ extern int thread_try_acquire_global_lock (void);
 extern int thread_release_global_lock (void);
 #endif
 
+#ifdef WINDOWSNT
+typedef int select_func (int, fd_set *, fd_set *, fd_set *,
+			 const struct timespec *, struct thread_state *);
+#else
 typedef int select_func (int, fd_set *, fd_set *, fd_set *,
 			 const struct timespec *, const sigset_t *);
+#endif
 
 int thread_select  (select_func *func, int max_fds, fd_set *rfds,
 		    fd_set *wfds, fd_set *efds, struct timespec *timeout,

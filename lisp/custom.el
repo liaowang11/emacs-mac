@@ -1335,8 +1335,7 @@ This variable cannot be set in a Custom theme."
   :risky t
   :version "24.1")
 
-(defvar custom--theme-load-file nil
-  "File name of a theme being loaded.")
+(defvar files--name-of-loading-file)
 
 (defun load-theme (theme &optional no-confirm no-enable)
   "Load Custom theme named THEME from its file and possibly enable it.
@@ -1397,12 +1396,11 @@ Return t if THEME was successfully loaded, nil otherwise."
                     (equal (file-name-directory file)
                            (expand-file-name "themes/" data-directory))))
            ;; Theme is safe; load byte-compiled version if available.
-           (let ((custom--theme-load-file file))
-             (load (file-name-sans-extension file) nil t nil t)))
+           (load (file-name-sans-extension file) nil t nil t))
           ((with-temp-buffer
              (insert-file-contents file)
-             (let ((hash (secure-hash 'sha256 (current-buffer)))
-                   (custom--theme-load-file file))
+             (setq files--name-of-loading-file file)
+             (let ((hash (secure-hash 'sha256 (current-buffer))))
                (when (or (member hash custom-safe-themes)
                          (custom-theme-load-confirm hash))
                  (eval-buffer nil nil file)

@@ -72,7 +72,7 @@ extern BOOL g_b_init_compare_string_w;
 extern BOOL g_b_init_debug_break_process;
 
 int sys_select (int, SELECT_TYPE *, SELECT_TYPE *, SELECT_TYPE *,
-		const struct timespec *, const sigset_t *);
+		const struct timespec *, struct thread_state *);
 
 /* Signal handlers...SIG_DFL == 0 so this is initialized correctly.  */
 static signal_handler sig_handlers[NSIG];
@@ -603,7 +603,7 @@ timer_loop (LPVOID arg)
   return 0;
 }
 
-static void
+static int
 stop_timer_thread (int which)
 {
   struct itimer_data *itimer =
@@ -616,7 +616,7 @@ stop_timer_thread (int which)
   itimer->terminate = 1;
 
   if (itimer->timer_thread == NULL)
-    return;
+    return 1;
 
   /* Wait for the timer thread to terminate voluntarily, then kill it
      if it doesn't.  This loop waits twice more than the maximum
@@ -631,8 +631,15 @@ stop_timer_thread (int which)
   if ((status == FALSE && (err = GetLastError ()) == ERROR_INVALID_HANDLE)
       || exit_code == STILL_ACTIVE)
     {
+      /* If we failed to stop the thread in time, let the OS do it for us.
+         Reportedly, this can happen under system-wide memory-pressure
+         situation, because when a thread exits, Windows triggers the
+         DLL_THREAD_DETACH calls for all the loaded modules, which
+         include the *.eln files, of which there can be a large number.
+         We used to forcefully terminate the thread in that case, but that
+	 can lead to a deadlock.  */
       if (!(status == FALSE && err == ERROR_INVALID_HANDLE))
-	TerminateThread (itimer->timer_thread, 0);
+	return 0;
     }
 
   /* Clean up.  */
@@ -643,24 +650,30 @@ stop_timer_thread (int which)
       CloseHandle (itimer->caller_thread);
       itimer->caller_thread = NULL;
     }
+
+  return 1;
 }
 
 /* This is called at shutdown time from term_ntproc.  */
 void
 term_timers (void)
 {
+  int real_stopped = 1, prof_stopped = 1;
   if (real_itimer.timer_thread)
-    stop_timer_thread (ITIMER_REAL);
+    real_stopped = stop_timer_thread (ITIMER_REAL);
   if (prof_itimer.timer_thread)
-    stop_timer_thread (ITIMER_PROF);
+    prof_stopped = stop_timer_thread (ITIMER_PROF);
 
   /* We are going to delete the critical sections, so timers cannot
      work after this.  */
   disable_itimers = 1;
 
-  DeleteCriticalSection (&crit_real);
-  DeleteCriticalSection (&crit_prof);
-  DeleteCriticalSection (&crit_sig);
+  if (real_stopped)
+    DeleteCriticalSection (&crit_real);
+  if (prof_stopped)
+    DeleteCriticalSection (&crit_prof);
+  if (real_stopped && prof_stopped)
+    DeleteCriticalSection (&crit_sig);
 }
 
 /* This is called at initialization time from init_ntproc.  */
@@ -3107,12 +3120,18 @@ extern int proc_buffered_char[];
 
 int
 sys_select (int nfds, SELECT_TYPE *rfds, SELECT_TYPE *wfds, SELECT_TYPE *efds,
-	    const struct timespec *timeout, const sigset_t *ignored)
+	    const struct timespec *timeout, struct thread_state *cth)
 {
-  static SELECT_TYPE orfds, owfds;
-  static child_process *cps[MAX_CHILDREN];
-  static HANDLE wait_hnd[MAXDESC + MAX_CHILDREN];
-  static int fdindex[MAXDESC];   /* mapping from wait handles back to descriptors */
+  SELECT_TYPE orfds, owfds;
+  /* Implementation note: the following arrays used to be static, to
+     avoid large stack-based allocations.  But that made this function
+     not thread-safe, and the resulting stack usage (with MAXDESC = 2K
+     and MAX_CHILDREN = 1K) -- 40 KB in 64-bit builds and 24 KB in
+     32-bit builds -- should not present a problem on Windows.  So now
+     these are allocated off the stack.  */
+  child_process *cps[MAX_CHILDREN];
+  HANDLE wait_hnd[MAXDESC + MAX_CHILDREN];
+  int fdindex[MAXDESC];   /* mapping from wait handles back to descriptors */
   DWORD timeout_ms, start_time;
   int i, nh, nc, nr;
   DWORD active;
@@ -3161,6 +3180,18 @@ sys_select (int nfds, SELECT_TYPE *rfds, SELECT_TYPE *wfds, SELECT_TYPE *efds,
       nh++;
     }
 
+  /* The code below manipulates global data structures: the fd_info[]
+     array and the child_procs[] array.  This function is called with
+     the global lock released, so several threads could enter
+     simultaneously if they all start processes or wait for input.  We
+     cannot allow more than one of these threads to manipulate these
+     global data structures at any given time.  So we take the lock
+     before we start messing with those globals, and release it only
+     when we are going to call the waiting API.  Then we take the lock
+     again after the waiting API returns, for processing the results.  */
+
+  acquire_global_lock (cth);
+
   /* Build a list of pipe handles to wait on.  */
   for (i = 0; i < nfds; i++)
     if (FD_ISSET (i, &orfds) || FD_ISSET (i, &owfds))
@@ -3180,12 +3211,16 @@ sys_select (int nfds, SELECT_TYPE *rfds, SELECT_TYPE *wfds, SELECT_TYPE *efds,
 	    if (rfds && detect_input_pending ())
 	      {
 		FD_SET (i, rfds);
+		release_global_lock ();
 		return 1;
 	      }
 	    else if (noninteractive)
 	      {
 		if (handle_file_notifications (NULL))
-		  return 1;
+		  {
+		    release_global_lock ();
+		    return 1;
+		  }
 	      }
 	  }
 	else
@@ -3291,6 +3326,8 @@ count_children:
 	nc++;
       }
 
+  release_global_lock ();
+
   /* Nothing to look for, so we didn't find anything */
   if (nh + nc == 0)
     {
@@ -3344,6 +3381,10 @@ count_children:
     }
   else
     emacs_abort ();
+
+  /* Take the global lock again before processing global data
+     structures.  */
+  acquire_global_lock (cth);
 
   /* Loop over all handles after active (now officially documented as
      being the first signaled handle in the array).  We do this to
@@ -3412,6 +3453,7 @@ count_children:
 	{
 	  /* Quit (C-g) was detected.  */
 	  errno = EINTR;
+	  release_global_lock ();
 	  return -1;
 	}
       else if (rfds && fdindex[active] == 0)
@@ -3478,6 +3520,8 @@ count_children:
 	  goto count_children;
 	}
     }
+
+  release_global_lock ();
 
   return nr;
 }

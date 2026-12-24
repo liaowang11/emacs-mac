@@ -4,7 +4,7 @@
 
 ;; Author: Pavel Kobyakov <pk_at_work@yahoo.com>
 ;; Maintainer: Spencer Baugh <sbaugh@janestreet.com>
-;; Version: 1.4.6
+;; Version: 1.4.8
 ;; Keywords: c languages tools
 ;; Package-Requires: ((emacs "26.1") (eldoc "1.14.0") (project "0.11.1"))
 
@@ -1162,12 +1162,13 @@ report applies to that region."
                      (float-time
                       (time-since flymake-check-start-time))))))
     (setf (flymake--state-reported-p state) t)
-    ;; All of the above might have influecned the eol overlays, so maybe
+    ;; All of the above might have influenced the eol overlays, so maybe
     ;; issue a call to update them.  But to avoid flickering, wait for
-    ;; backends to finish first to avoid flickering when multiple
+    ;; all backends to finish first to avoid flickering when multiple
     ;; backends touch the same eol overlays.  Also don't update if
-    ;; `flymake-timer' is non-nil, meaning the a scheduled
-    ;; `flymake-start' hasn't yet finished.
+    ;; `flymake-timer' is non-nil, meaning that a scheduled
+    ;; `flymake-start' (which may bring in more diagnostics) hasn't yet
+    ;; started.
     (when (and flymake-inline-diagnostics
                (not flymake-timer)
                (not (cl-set-difference (flymake-running-backends)
@@ -1206,9 +1207,10 @@ and other buffers."
     ;; their overlays from buffers.
     ;;
     (cond
-     (;; If there is a `region' arg, only affect the diagnostics whose
-      ;; overlays are in a certain region.  Ignore "foreign"
-      ;; diagnostics.
+     (;; a zero length `region' shouldn't delete anything
+      (and region (= (car region) (cdr region))))
+     (;; Else, affect the diagnostics whose overlays intersect it.
+      ;; Ignore "foreign" diagnostics.
       region
       (cl-loop for diag in (flymake--state-diags state)
                for ov = (flymake--diag-overlay diag)
@@ -1325,8 +1327,19 @@ with a report function."
             (flymake--state-disabled state) nil
             (flymake--state-reported-p state) nil))
     (condition-case-unless-debug err
-        (apply backend (flymake-make-report-fn backend run-token)
-               args)
+        (if (or
+             ;; No notion of trust before Emacs 30.
+             (if (fboundp 'trusted-content-p) (trusted-content-p) t)
+             (function-get backend 'flymake-always-safe))
+            (apply backend (flymake-make-report-fn backend run-token)
+                   args)
+          ;; FIXME: Use `bwrap' for untrusted content.
+          ;; FIXME: We emit a message *and* signal an error, because by default
+          ;; Flymake doesn't display the warning it puts into "*flymake log*".
+          (message "Disabling %S in %s (untrusted content)"
+                   backend (buffer-name))
+          (user-error "Disabling %S in %s (untrusted content)"
+                      backend (buffer-name)))
       (error
        (flymake--disable-backend backend err)))))
 
@@ -1424,7 +1437,11 @@ Interactively, with a prefix arg, FORCE is t."
                (unless (flymake--suitably-fringed-p w)
                  (flymake--resize-margins)))
              (setq flymake-check-start-time (float-time))
-             (let ((backend-args
+             (let (;; bind `flymake-timer' to nil, so that backends
+                   ;; reporting synchronously from this stack frame do
+                   ;; update eol overlays in `flymake--handle-report'.
+                   (flymake-timer nil)
+                   (backend-args
                     (and
                      flymake--recent-changes
                      (list :recent-changes
@@ -1937,8 +1954,9 @@ TYPE is usually keyword `:error', `:warning' or `:note'."
     (define-key map (kbd "C-o") #'flymake-show-diagnostic)
     (define-key map (kbd "C-m") #'flymake-goto-diagnostic)
     (when (fboundp 'next-error-this-buffer-no-select)
-      (define-key map (kbd "n") #'next-error-this-buffer-no-select)
-      (define-key map (kbd "p") #'previous-error-this-buffer-no-select))
+      (define-key map (kbd "n") #'next-error-this-buffer-no-select))
+    (when (fboundp 'previous-error-this-buffer-no-select)
+     (define-key map (kbd "p") #'previous-error-this-buffer-no-select))
     map))
 
 (defun flymake-show-diagnostic (pos &optional other-window)
@@ -2138,6 +2156,7 @@ moving."
   "A mode for listing Flymake diagnostics."
   :interactive nil
   (flymake--tabulated-setup nil))
+(put 'flymake-diagnostics-buffer-mode 'tab-line-exclude t)
 
 (defun flymake--diagnostics-buffer-name ()
   (format "*Flymake diagnostics for `%s'*" (current-buffer)))
@@ -2148,7 +2167,7 @@ moving."
 (defun flymake--fit-diagnostics-window (window)
   (fit-window-to-buffer window 15 8))
 
-(defun flymake-show-buffer-diagnostics (&optional diagnostic)
+(defun flymake-show-buffer-diagnostics (&optional diagnostic event)
   "Show listing of Flymake diagnostics for current buffer.
 With optional DIAGNOSTIC, find and highlight this diagnostic in the
 listing.
@@ -2158,28 +2177,40 @@ margins and fringes, use the first diagnostic in the corresponding line,
 else look in the click position.  For non-mouse events, look for
 diagnostics at point.
 
-This function doesn't move point"
+This function doesn't move point."
   (interactive
-   (if (mouse-event-p last-command-event)
-       (with-selected-window (posn-window (event-end last-command-event))
-         (with-current-buffer (window-buffer)
-           (let* ((event-point (posn-point (event-end last-command-event)))
-                  (diags
-                   (or
-                    (flymake-diagnostics event-point)
-                    (let (event-lbp event-lep)
-                      (save-excursion
-                        (goto-char event-point)
-                        (setq event-lbp (line-beginning-position)
-                              event-lep (line-end-position)))
-                      (flymake-diagnostics event-lbp event-lep))))
-                  (diag (car diags)))
-             (unless diag
-               (error "No diagnostics here"))
-             (list diag))))
-     (flymake-diagnostics (point))))
+   (let* ((diags
+           (if (mouse-event-p last-command-event)
+               (with-selected-window
+                   (posn-window (event-end last-command-event))
+                 (with-current-buffer (window-buffer)
+                   (let ((event-point (posn-point
+                                       (event-end last-command-event))))
+                     (or (flymake-diagnostics event-point)
+                         (let (event-lbp event-lep event-diags)
+                           (save-excursion
+                             (goto-char event-point)
+                             (setq event-lbp (line-beginning-position)
+                                   event-lep (min (1+ (line-end-position))
+                                                  (point-max))))
+                           (setq event-diags
+                                 (flymake-diagnostics event-lbp
+                                                      event-lep))
+                           (unless event-diags
+                             (error "No diagnostics here"))
+                           event-diags)))))
+             (flymake-diagnostics (point))))
+          (diag (car diags)))
+     (list diag last-input-event)))
+  (when-let* ((_ (mouse-event-p event))
+              (window (posn-window (event-start event)))
+              (_ (windowp window))
+              (_ (not (eq (selected-window) window))))
+    (mouse-select-window event))
   (unless flymake-mode
     (user-error "Flymake mode is not enabled in the current buffer"))
+  (unless (flymake-diagnostics)
+    (user-error "No diagnostics in the current buffer"))
   (let* ((name (flymake--diagnostics-buffer-name))
          (source (current-buffer))
          (target (or (get-buffer name)
@@ -2245,6 +2276,7 @@ some of this variable's contents the diagnostic listings.")
   "A mode for listing Flymake diagnostics in a project."
   :interactive nil
   (flymake--tabulated-setup t))
+(put 'flymake-project-diagnostics-mode 'tab-line-exclude t)
 
 (cl-defun flymake--project-diagnostics (&optional (project (project-current)))
   "Get all known relevant diagnostics for PROJECT."
@@ -2345,7 +2377,10 @@ some of this variable's contents the diagnostic listings.")
     (cl-loop
      for style = (cdr style-entry)
      for o in (overlays-at (line-end-position))
-     for src-ovs = (overlay-get o 'flymake-eol-source-overlays)
+     ;; Source overlays may have evaporated.
+     for src-ovs = (cl-remove-if-not
+                    #'overlay-buffer
+                    (overlay-get o 'flymake-eol-source-overlays))
      when (and src-ovs
                (or (eq (car style-entry) 'current-line)
                    (cl-some (lambda (o) (<= (overlay-start o) (point)
@@ -2372,6 +2407,9 @@ some of this variable's contents the diagnostic listings.")
                      (overlay-get o 'flymake-eol-source-overlays))
             (overlay-put o 'display (flymake--eol-overlay-summary o))
           (delete-overlay o))))
+    ;; Every eol overlay now has the default style, so none is
+    ;; current any more.
+    (setq flymake--eol-current-overlay nil)
     (flymake--update-current-eol-overlay)))
 
 (defun flymake--eol-default-style ()
@@ -2473,6 +2511,7 @@ some of this variable's contents the diagnostic listings.")
 
 (defun flymake--eol-draw-fancy (diags summarize-fn)
   (with-temp-buffer
+    (setq-local indent-tabs-mode nil)
     (cl-loop
      with sorted = (cl-sort diags #'> :key #'flymake-diagnostic-beg)
      for diag in sorted

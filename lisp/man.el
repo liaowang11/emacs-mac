@@ -883,7 +883,7 @@ POS defaults to `point'."
           ;; Heuristics: if the part of the manpage before the hyphen
           ;; doesn't include a hyphen, we consider the hyphen to be
           ;; added by troff, and remove it.
-          (or (not (eq (string-to-char (substring 1st-part -1)) ?-))
+          (or (not (string-suffix-p "-" 1st-part))
               (string-search "-" (substring 1st-part 0 -1))
               (setq word (string-replace "-" "" word))))
 	;; Make sure the section number gets included by the code below.
@@ -996,6 +996,8 @@ foo(sec)[, bar(sec) [, ...]] [other stuff] - description"
    ;; spurious "complete but not unique" messages.  And since `man' doesn't
    ;; require-match anyway, there's not point being clever.
    ;;((eq action 'lambda) (not (string-match "([^)]*\\'" string)))
+   ((eq action 'metadata) nil)
+   ((eq (car-safe action) 'boundaries) nil)
    ((equal string "-k")
     ;; Let SPC (minibuffer-complete-word) insert the space.
     (complete-with-action action '("-k ") string pred))
