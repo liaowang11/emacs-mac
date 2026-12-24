@@ -1,6 +1,6 @@
 # emacs-mac
 
-This is an experimental build of the [emacs-mac](https://bitbucket.org/mituharu/emacs-mac) (aka Carbon[^1] Emacs) port of emacs, updated for Emacs v30.2, and Emacs master.
+This is an experimental build of the [emacs-mac](https://bitbucket.org/mituharu/emacs-mac) (aka Carbon[^1] Emacs) port of emacs, updated for Emacs v31.1, and Emacs master.
 
 > [!WARNING]
 > This is an experimental build of `emacs-mac`; there will certainly be bugs. We are looking for feedback and testing from experienced users.  If you are familiar with or willing to learn about running new builds of Emacs, including under a debugger, perfect.  If you are a Mac developer familiar with ObjC or Mac Window frameworks, even better (get in touch)!  Other users should stick to the official NS build or recent v29.4 emacs-mac release for now.
@@ -12,10 +12,14 @@ This is an experimental build of the [emacs-mac](https://bitbucket.org/mituharu/
 
 Known working systems:
 
-- MacOS 26
-- MacOS 15 (Sequoia) on ARM64 (M1, M2, M3, M4), X86_64 (Intel)
-- MacOS 14 (Sonoma) on ARM64 (M1, M3)
-- MacOS 12 (Monterey) on X86_64 (Intel)
+- macOS 26
+- macOS 15 (Sequoia) on ARM64 (M1, M2, M3, M4), X86_64 (Intel)
+- macOS 14 (Sonoma) on ARM64 (M1, M3)
+- macOS 12 (Monterey) on X86_64 (Intel)
+
+Systems with problems:
+
+- MacOS 27 (resize/menu issues; see/test [fixes](../../pull/159))
 
 Please see the [discussion](../../discussions/categories/show-and-tell) for advice on build configurations for your system.
 
@@ -28,7 +32,7 @@ For an experimental build synced with Emacs master, see [this branch](https://gi
 
 ## Install & Config
 
-See the `emacs-mac-30_1_exp` or `emacs-mac-gnu_master_exp` branch and the file `README-mac` for additional compile instructions.
+See the file `README-mac` for additional compile instructions.
 
 > [!NOTE]
 > On MacOS, `gcc` is aliased to the `clang` compiler, which is required to build `emacs-mac`.  Recent `gcc` versions either cannot build for the architecture (e.g. Apple Silicon) and/or do not support [blocks](https://en.wikipedia.org/wiki/Blocks_(C_language_extension)), which this build uses heavily.
@@ -49,28 +53,6 @@ If you'd like to build with tree-sitter support, native-compilation, and RSVG (a
 brew install tree-sitter libgccjit librsvg
 ```
 
-#### Tree Sitter in Emacs 30
-
-If you'd like to build Emacs 30 (build on [this branch](https://github.com/jdtsmith/emacs-mac/tree/emacs-mac-30_1_exp)) with tree-sitter support, you'll need to install the older version `tree-sitter-0.25` to maintain compatibility.  For example:
-
-```bash
-brew install tree-sitter@0.25
-```
-
-With this version in place, inform configure of its location using `CFLAGS` and `LDDFLAGS`, for example:
-
-```bash
-CFLAGS="-I/opt/homebrew/opt/tree-sitter@0.25/include ..." LDDFLAGS="-L/opt/homebrew/opt/tree-sitter@0.25/lib" ./configure --with-tree-sitter ...
-```
-
-Note: use `CFLAGS` instead of `CPPFLAGS`. You can consult some Caveats with:
-
-```bash
-brew info tree-sitter@0.25
-```
-
-This is not required for Emacs 31, as it supports the latest tree-sitter ABI.
-
 ### Configure
 
 You can configure the app either as self-contained (all resources live within the app), or non-self-contained (the default).  A self-contained app is recommended.  The recommended configuration options are given below; see the file `README-mac` for others.
@@ -84,13 +66,16 @@ A _self-contained_ app by default will go into `/Applications/Emacs.app`.
 CFLAGS="-O2 -mcpu=native" ./configure --with-native-compilation --with-tree-sitter --enable-mac-app=yes --enable-mac-self-contained
 ```
 
-Optionally, you can add `-DFD_SETSIZE=10000 -D_DARWIN_UNLIMITED_SELECT` to `CFLAGS` to increase the file descriptor limit, to help with packages that open many connections (like LSP).
+Optionally, you can add `-DFD_SETSIZE=10000 -D_DARWIN_UNLIMITED_SELECT` to `CFLAGS` to increase the file descriptor limit, to help with packages that open many connections (like eglot/LSP).
 Note that this may degrade performance in some cases.
 
 You can specify another build directory for the self-contained app using `--enable-mac-app=/path/to/dir`.
 
 >[!NOTE]
 > Please note the `yes` argument to `--enable-mac-app=yes`, which is required to build a self-contained app under `/Applications`.
+
+>[!WARNING]
+> If you are on macOS26 but your SDK is update to the macOS27 version (check with `xcrun --show-sdk-version`), the build may fail with a segfault.  Please try again adding `-isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk` to your `CFLAGS` above to fall back to the earlier version for your system.
 
 #### Non self-contained
 
@@ -186,7 +171,14 @@ If you get crashes or just want to help with debugging, it would be very useful 
 
 ## Contributions
 
-We are very happy to accept contributions, especially bug fixes and other improvements.  Note that, to preserve options for upstreaming, any contributor of substantial code must have valid copyright assignment paperwork with the FSF, and be willing to assign copyright, should that option be taken in the future.
+We are very happy to accept contributions, especially bug fixes and other improvements.  
+
+### AI contributions
+
+We accept contributions (issues/PRs) created with the help of AI, but they must be clearly marked as such, and you must understand the commits at least at a high level. Please do not dump large AI-generated issue/PR prose.  Instead, shorten & rewrite these in your own words.  
+
+>[!IMPORTANT]
+> _Only_ the files `mac*.[chm]` and `lisp/term/mac-win.el` are "owned" by this build.  These are the only files which should be modified in new contributions, except in very rare circumstances (with a good reason).  Improvements to other files may be better targeted upstream (but note the different LLM contribution policy).
 
 ## Notes
 
