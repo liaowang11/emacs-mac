@@ -66,4 +66,35 @@
   (should (init-image-library 'pbm)) ; built-in
   (should-not (init-image-library 'invalid-image-type)))
 
+;;;; canvas
+
+(ert-deftest image-tests-canvas-refresh/mac ()
+  "Refreshing a canvas must change what the mac port draws."
+  (skip-unless (and (eq window-system 'mac)
+                    (image-type-available-p 'canvas)))
+  (declare-function mac-export-frames "macfns.c" (&optional frames type))
+  (declare-function canvas-refresh "image.c" (image &optional reload-data))
+  (with-temp-buffer
+    (let* ((size 64)
+           (canvas (create-image (make-vector (* size size) #xffffffff)
+                                 'canvas t
+                                 :data-width size :data-height size))
+           (export (lambda (color)
+                     (setf (image-property canvas :data)
+                           (make-vector (* size size) color))
+                     (canvas-refresh canvas t)
+                     (redisplay t)
+                     (sha1 (mac-export-frames nil 'png)))))
+      ;; Not `insert-image', which copies the spec; see (elisp) Canvas Images.
+      (insert (propertize "#" 'display canvas))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (redisplay t)
+        (let ((black (funcall export #xff000000))
+              (red (funcall export #xffff0000))
+              (blue (funcall export #xff0000ff)))
+          (should-not (equal black red))
+          (should-not (equal red blue))
+          (should (equal black (funcall export #xff000000))))))))
+
 ;;; image-tests.el ends here
