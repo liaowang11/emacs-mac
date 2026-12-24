@@ -7269,6 +7269,27 @@ canvas_prepare_for_display (struct frame *f, struct image *img)
   for (int y = 0; y < height; ++y)
     for (int x = 0; x < width; ++x)
       PUT_PIXEL (img->pixmap, x, y, src[y * width + x]);
+#elif defined HAVE_MACGUI
+  /* Mac: Drawing uses img->cg_image, which takes over the data of
+     img->pixmap, so replacing the pixmap would not change what is
+     drawn.  Create a new CGImage from a copy of the pixels instead; a
+     CGImage must not change once it has been created.  */
+  size_t bytes_per_line = 4 * (size_t) width;
+  size_t size = bytes_per_line * height;
+  CGDataProviderRef provider
+    = CGDataProviderCreateWithData (NULL, memcpy (xmalloc (size), src, size),
+				    size, mac_data_provider_release_data);
+  CGImageRef cg_image
+    = CGImageCreate (width, height, 8, 32, bytes_per_line,
+		     mac_cg_color_space_rgb,
+		     kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Host,
+		     provider, NULL, 0, kCGRenderingIntentDefault);
+  CGDataProviderRelease (provider);
+  if (cg_image)
+    {
+      CGImageRelease (img->cg_image);
+      img->cg_image = cg_image;
+    }
 #else
   /* Platform independent canvas reloading.  Less efficient, since it
      recreates images and pixmaps.  */
