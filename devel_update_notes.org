@@ -49,6 +49,15 @@ After the merge, additional issues were uncovered that prevented compilation fro
 - Some constants changed names, e.g. ~FACE_UNDERLINE_*~.
 - The compiler complained about a number of constants not being declared ~static~.
 
+* Merging master (32.0.50)
+
+<2026-12-25 Fri>
+
+Merged GNU ~master~ at =6e3df2a4b3e= into ~emacs-mac-gnu_master_exp~.  Only four files conflicted (=lisp/frame.el=, =lisp/mouse.el=, =lisp/simple.el=, =src/frame.c=), but two problems merged and compiled without any warning:
+
+- ~frame_parms~ in =frame.c= gained entries for parameters without a handler (~display~, ~left~, ..., ~buried-buffer-list~) and a parallel ~enum x_frame_parameter~.  ~mac_frame_parm_handlers~ is indexed by position, so it needs a ~NULL~ for each, and ~mac-transparent-titlebar~ must be in the enum too.  Otherwise setting one of these parameters calls a garbage pointer.
+- ~canvas_prepare_for_display~ in =image.c= only replaced ~img->pixmap~, but the Mac port draws ~img->cg_image~, so every canvas was drawn black.  See ~image-tests-canvas-refresh/mac~.
+
 * Differences from NS port
 
 From Dec, 2019 post to emacs-devel by Yamamoto-san:

@@ -5,9 +5,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 A fork of jdtsmith/emacs-mac (the "Mac port" of GNU Emacs, originally by
-Mitsuharu Yamamoto). The `emacs-mac-31` branch is `upstream/emacs-mac-31`
-plus local commits replayed on top; sync by rebasing onto upstream. Remotes:
-`origin` = liaowang11/emacs-mac, `upstream` = jdtsmith/emacs-mac. There is no
+Mitsuharu Yamamoto). This `emacs-mac-32` branch tracks GNU `master`
+(32.0.50): `upstream/emacs-mac-gnu_master_exp`, merged with
+`upstream/emacs-mac-31` and GNU `master`, plus local commits on top.
+`emacs-mac-31` is the released-Emacs counterpart: `upstream/emacs-mac-31`
+plus the same local commits. Remotes: `origin` = liaowang11/emacs-mac,
+`upstream` = jdtsmith/emacs-mac. There is no
 GNU remote; fetch GNU refs from `https://github.com/emacs-mirror/emacs.git`
 (savannah times out from this network).
 
