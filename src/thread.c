@@ -27,6 +27,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "syssignal.h"
 #include "pdumper.h"
 #include "keyboard.h"
+#include "blockinput.h"
 
 #ifdef HAVE_NS
 #include "nsterm.h"
@@ -66,8 +67,6 @@ struct thread_state *current_thread = &main_thread.s;
 struct thread_state *all_threads = &main_thread.s;
 
 static sys_mutex_t global_lock;
-
-extern volatile int interrupt_input_blocked;
 
 
 
@@ -119,6 +118,16 @@ post_acquire_global_lock (struct thread_state *self)
 
   if (prev_thread != current_thread)
     {
+      /* Keep track of which thread has blocked input.  A thread that
+	 exited no longer blocks it.  */
+      if (prev_thread != NULL)
+	prev_thread->input_blocked
+	  = interrupt_input_blocked - input_blocked_by_other_threads;
+      else
+	interrupt_input_blocked = input_blocked_by_other_threads;
+      input_blocked_by_other_threads
+	= interrupt_input_blocked - self->input_blocked;
+
       /* PREV_THREAD is NULL if the previously current thread
 	 exited.  In this case, there is no reason to unbind, and
 	 trying will crash.  */
@@ -185,6 +194,19 @@ maybe_reacquire_global_lock (void)
 }
 
 
+/* Called when the current thread is about to exit, or to wait for
+   another thread.  Let the main thread check timers again, because the
+   current thread may have added some since the main thread computed how
+   long to wait for input.  */
+static void
+wake_up_main_thread (void)
+{
+#ifdef HAVE_MACGUI
+  if (!main_thread_p (current_thread))
+    mac_wake_up_select ();
+#endif
+}
+
 
 static void
 lisp_mutex_init (lisp_mutex_t *mutex)
@@ -228,6 +250,7 @@ lisp_mutex_lock_for_thread (lisp_mutex_t *mutex, struct thread_state *locker,
     }
 
   self = locker;
+  wake_up_main_thread ();
   self->wait_condvar = &mutex->condition;
   while (mutex->owner != NULL && (new_count != 0
 				  || NILP (self->error_symbol)))
@@ -457,6 +480,7 @@ condition_wait_callback (void *arg)
   /* If signaled while unlocking, skip the wait but reacquire the lock.  */
   if (NILP (self->error_symbol))
     {
+      wake_up_main_thread ();
       self->wait_condvar = &cvar->cond;
       /* This call could switch to another thread.  */
       sys_cond_wait (&cvar->cond, &global_lock);
@@ -846,6 +870,7 @@ run_thread (void *state)
 
   xfree (self->thread_name);
 
+  wake_up_main_thread ();
   current_thread = NULL;
   sys_cond_broadcast (&self->thread_condvar);
 
@@ -1117,6 +1142,7 @@ thread_join_callback (void *arg)
 
   XSETTHREAD (thread, tstate);
   self->event_object = thread;
+  wake_up_main_thread ();
   self->wait_condvar = &tstate->thread_condvar;
   while (thread_live_p (tstate) && NILP (self->error_symbol))
     sys_cond_wait (self->wait_condvar, &global_lock);

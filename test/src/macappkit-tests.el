@@ -54,8 +54,9 @@
 ;; Deliver a signal to another GUI Emacs while its Lisp thread is waiting
 ;; for the GUI thread.
 
-(defun macappkit-tests--signal-auto-saves (signal form)
-  "Check that SIGNAL ends an Emacs evaluating FORM, after auto-saving."
+(defun macappkit-tests--signal-auto-saves (signal form &optional text)
+  "Check that SIGNAL ends an Emacs evaluating FORM, after auto-saving.
+TEXT is the expected text, or \"text\" if nil."
   (ert-with-temp-directory dir
     (let* ((file (expand-file-name "file" dir))
            (ready (expand-file-name "ready" dir))
@@ -86,7 +87,11 @@
             (with-timeout (10 (ert-fail "Emacs didn't exit"))
               (while (process-live-p process)
                 (accept-process-output nil 0.1)))
-            (should (file-exists-p (expand-file-name "#file#" dir))))
+            (should (equal (with-temp-buffer
+                             (insert-file-contents
+                              (expand-file-name "#file#" dir))
+                             (buffer-string))
+                           (or text "text"))))
         (when (process-live-p process)
           (signal-process process 'KILL))))))
 
@@ -102,6 +107,62 @@
 (ert-deftest macappkit-tests-crash-in-gui-thread ()
   (skip-unless (eq window-system 'mac))
   (macappkit-tests--signal-auto-saves 'SEGV nil))
+
+;; The main thread blocks input while it waits for events.  A nonlocal
+;; exit in another thread used to unblock it, which hung Emacs.
+
+(ert-deftest macappkit-tests-throw-in-thread ()
+  (skip-unless (eq window-system 'mac))
+  (macappkit-tests--signal-auto-saves
+   'TERM
+   '(progn
+      (dotimes (_ 3)
+        (make-thread (lambda ()
+                       (catch 'done
+                         (sleep-for 0.3)
+                         (throw 'done t))
+                       (sleep-for 0.3))))
+      (thread-yield)
+      (run-at-time 1 nil (lambda () (insert "more"))))
+   "textmore"))
+
+;; The GUI thread used to process events in the middle of drawing by a
+;; thread other than the main one.
+
+(ert-deftest macappkit-tests-draw-in-thread ()
+  (skip-unless (eq window-system 'mac))
+  (macappkit-tests--signal-auto-saves
+   'TERM
+   '(progn
+      (dotimes (_ 2)
+        (make-thread (lambda ()
+                       (dotimes (_ 150)
+                         (redraw-display)
+                         (redisplay t)
+                         (sleep-for 0.001)))))
+      (run-at-time 1.5 nil (lambda () (insert "more"))))
+   "textmore"))
+
+;; The main thread used to sleep on, unaware of a timer that another
+;; thread had created before it exited.
+
+(ert-deftest macappkit-tests-timer-from-thread ()
+  (skip-unless (eq window-system 'mac))
+  (macappkit-tests--signal-auto-saves
+   'TERM
+   '(progn
+      (blink-cursor-mode -1)
+      (dotimes (i 3)
+        (run-at-time (* i 0.45) nil
+                     #'make-thread
+                     (lambda ()
+                       (sleep-for 0.1)
+                       (run-at-time 0.1 nil
+                                    (lambda (time)
+                                      (when (time-less-p nil time)
+                                        (insert "1")))
+                                    (time-add nil 0.3))))))
+   "text111"))
 
 ;; Wheel events of the mac port have pixel deltas in a plist.
 

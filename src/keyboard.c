@@ -99,6 +99,7 @@ char *dev_tty;	/* set by init_keyboard */
 
 /* Positive if interrupt input is blocked right now.  */
 volatile int interrupt_input_blocked;
+int input_blocked_by_other_threads;
 
 /* True means an input interrupt or alarm signal has arrived.
    The maybe_quit function checks this.  */
@@ -1209,7 +1210,7 @@ This also exits all active minibuffers.  */
 
   /* Unblock input if we enter with input blocked.  This may happen if
      redisplay traps e.g. during tool-bar update with input blocked.  */
-  totally_unblock_input ();
+  unblock_input_to (input_blocked_by_other_threads);
 
   Fthrow (Qtop_level, Qnil);
 }
@@ -9086,6 +9087,11 @@ unblock_input_to (int level)
 void
 unblock_input (void)
 {
+#ifdef HAVE_MACGUI
+  /* See block_input.  */
+  if (mac_gui_thread_p ())
+    return;
+#endif
   unblock_input_to (interrupt_input_blocked - 1);
 }
 
@@ -13916,6 +13922,7 @@ init_keyboard (void)
   track_mouse = Qnil;
   input_pending = false;
   interrupt_input_blocked = 0;
+  input_blocked_by_other_threads = 0;
   pending_signals = false;
 
   virtual_core_pointer_name = build_string ("Virtual core pointer");

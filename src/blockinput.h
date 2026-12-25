@@ -47,11 +47,28 @@ INLINE_HEADER_BEGIN
 
 extern volatile int interrupt_input_blocked;
 
+/* The part of interrupt_input_blocked that comes from threads other
+   than the current one.  A thread can release the global lock with
+   input blocked, for example while it waits for input on the mac port.
+   So a nonlocal exit in another thread must not restore the total.  */
+
+extern int input_blocked_by_other_threads;
+
+#ifdef HAVE_MACGUI
+extern bool mac_gui_thread_p (void);
+#endif
+
 /* Begin critical section. */
 
 INLINE void
 block_input (void)
 {
+#ifdef HAVE_MACGUI
+  /* The GUI thread never reads input, and it can run at the same time
+     as a Lisp thread, which would make this increment a data race.  */
+  if (mac_gui_thread_p ())
+    return;
+#endif
   interrupt_input_blocked++;
 }
 

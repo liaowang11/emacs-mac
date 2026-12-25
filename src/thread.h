@@ -213,6 +213,10 @@ struct thread_state
      It must do so ASAP.  */
   int not_holding_lock;
 
+  /* How many times this thread has blocked input.  Only valid while
+     another thread is the current one.  */
+  int input_blocked;
+
   /* Threads are kept on a linked list.  */
   struct thread_state *next_thread;
 

@@ -116,7 +116,6 @@ static void mac_within_gui_allowing_inner_lisp (void (^) (void));
 static void mac_within_lisp (void (^) (void));
 static void mac_within_lisp_deferred (void (^) (void));
 static void mac_within_lisp_deferred_unless_popup (void (^) (void));
-static void mac_wake_up_select (void);
 
 /* Whether the GUI thread has seen a request to terminate Emacs by a
    signal.  Only used in the GUI thread.  */
@@ -6742,6 +6741,10 @@ mac_texture_create_with_surface (id <MTLDevice> device, IOSurfaceRef surface)
 
 static BOOL emacsViewUpdateLayerDisabled;
 
+/* Number of times views are locked for drawing.  This is only accessed
+   from the GUI thread.  */
+static int mac_view_focus_count;
+
 - (instancetype)initWithFrame:(NSRect)frameRect
 {
   self = [super initWithFrame:frameRect];
@@ -6877,6 +6880,8 @@ static BOOL emacsViewUpdateLayerDisabled;
 {
   eassert (pthread_main_np ());
 
+  mac_view_focus_count++;
+
 #if MAC_OS_X_VERSION_MIN_REQUIRED < 101400
   if (!self.wantsUpdateLayer)
     {
@@ -6902,6 +6907,8 @@ static BOOL emacsViewUpdateLayerDisabled;
 - (void)unlockFocusOnBacking
 {
   eassert (pthread_main_np ());
+
+  mac_view_focus_count--;
 
 #if MAC_OS_X_VERSION_MIN_REQUIRED < 101400
   if (!self.wantsUpdateLayer)
@@ -10777,6 +10784,14 @@ mac_read_socket (struct terminal *terminal, struct input_event *hold_quit)
   static NSDate *lastCallDate;
   static NSTimer *timer;
   NSTimeInterval timeInterval, minimumInterval;
+
+  if (mac_gui_thread_p ())
+    {
+      /* mac_select looks for pending input in the GUI thread, but only
+	 a Lisp thread can read it.  */
+      pending_signals = true;
+      return 0;
+    }
 
   block_input ();
 
@@ -17827,10 +17842,15 @@ write_one_byte_to_fd (int fd)
 
 /* Make mac_select return, if it is waiting.  */
 
-static void
+void
 mac_wake_up_select (void)
 {
+  if (!initialized)
+    return;
+  /* The latter is for the case that mac_select doesn't use the GUI
+     thread.  */
   write_one_byte_to_fd (mac_select_fds[0]);
+  write_one_byte_to_fd (mac_select_fds[1]);
 }
 
 static void
@@ -17893,9 +17913,7 @@ mac_defer_fatal_signal (int sig)
   signal (sig, SIG_DFL);
   mac_deferred_fatal_signal = sig;
   pending_signals = true;
-  /* Wake up mac_select in either way of waiting.  */
-  write_one_byte_to_fd (mac_select_fds[0]);
-  write_one_byte_to_fd (mac_select_fds[1]);
+  mac_wake_up_select ();
 
   return true;
 }
@@ -18129,7 +18147,13 @@ mac_select (int nfds, fd_set *rfds, fd_set *wfds, fd_set *efds,
 	  if (mac_select_next_command & MAC_SELECT_COMMAND_TERMINATE)
 	    break;
 	  else
-	    mac_gui_loop_once ();
+	    /* Don't go back to the run loop in the middle of drawing by
+	       another Lisp thread.  The backing bitmap is the current
+	       graphics context then, and AppKit might use it at the
+	       same time as the drawing queue.  */
+	    do
+	      mac_gui_loop_once ();
+	    while (mac_view_focus_count > 0);
 	}
       if (thread_may_switch_p)
 	mac_set_buffer_and_glyph_matrix_access_restricted (false);

@@ -1453,7 +1453,8 @@ unwind_to_catch (struct handler *catch, enum nonlocal_exit type,
 
   /* Restore certain special C variables.  */
   set_poll_suppress_count (catch->poll_suppress_count);
-  unblock_input_to (catch->interrupt_input_blocked);
+  unblock_input_to (input_blocked_by_other_threads
+		    + catch->interrupt_input_blocked);
 
 #ifdef HAVE_X_WINDOWS
   /* Restore the X error handler stack.  This is important because
@@ -1878,7 +1879,8 @@ push_handler_nosignal (Lisp_Object tag_ch_val, enum handlertype handlertype)
   c->pdlcount = SPECPDL_INDEX ();
   c->act_rec = get_act_rec (current_thread);
   c->poll_suppress_count = poll_suppress_count;
-  c->interrupt_input_blocked = interrupt_input_blocked;
+  c->interrupt_input_blocked
+    = interrupt_input_blocked - input_blocked_by_other_threads;
 #ifdef HAVE_X_WINDOWS
   c->x_error_handler_depth = x_error_message_count;
 #endif
