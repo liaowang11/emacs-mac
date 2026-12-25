@@ -933,6 +933,7 @@ dump_igc_start_obj (struct dump_context *ctx, enum igc_obj_type type,
   if (ctx->flags.dump_object_contents &&
       (type == IGC_OBJ_DUMPED_BYTES ||
        type == IGC_OBJ_DUMPED_CODE_SPACE_MASKS ||
+       type == IGC_OBJ_DUMPED_BUFFER_TEXT ||
        type == IGC_OBJ_DUMPED_BIGNUM_DATA))
     {
       /* This saving of obj_offset is because of an assertion in
