@@ -4921,6 +4921,22 @@ DEFUN ("comp--compile-ctxt-to-file0", Fcomp__compile_ctxt_to_file0,
 	      filename,
 	      build_string (err));
 
+#ifdef DARWIN_OS
+  /* macOS assesses a dynamic library when it is loaded for the first
+     time, which takes a fraction of a second and often much longer
+     because of network access.  Get this over with in the background,
+     so the Emacs that is waiting for this file doesn't freeze when it
+     loads it.  The result also holds after renaming the file.  */
+  Lisp_Object async = intern_c_string ("comp-async-compilation");
+  if (!NILP (Fboundp (async)) && !NILP (Fsymbol_value (async)))
+    {
+      dynlib_handle_ptr handle
+	= dynlib_open_for_eln (SSDATA (encoded_tmp_file));
+      if (handle)
+	dynlib_close (handle);
+    }
+#endif
+
   CALLNI (comp-clean-up-stale-eln, filename);
   CALLNI (comp-delete-or-replace-file, filename, tmp_file);
 
