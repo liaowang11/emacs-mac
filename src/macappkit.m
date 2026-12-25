@@ -8841,9 +8841,12 @@ static BOOL NonmodalScrollerPagingBehavior;
   return NonmodalScrollerPagingBehavior;
 }
 
+/* Outside our own mouse tracking, the action comes from an
+   accessibility press, for which NSScroller records the part.  */
+
 - (NSScrollerPart)hitPart
 {
-  return hitPart;
+  return hitPart != NSScrollerNoPart ? hitPart : [super hitPart];
 }
 
 /* Post a dummy mouse dragged event to the main event queue to notify
