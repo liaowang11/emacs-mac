@@ -1426,13 +1426,31 @@ fix_wrapped_bytes (mps_ss_t ss, mps_addr_t *p)
     }                                              \
   while (0)
 
+/* Fork-local: how many elements ahead fix_array prefetches.  Distances
+   from 8 to 32 performed the same.  */
+enum { IGC_PREFETCH_DISTANCE = 16 };
+
 static mps_res_t
 fix_array (mps_ss_t ss, Lisp_Object *array, size_t n)
 {
   MPS_SCAN_BEGIN (ss)
   {
     for (size_t i = 0; i < n; ++i)
-      IGC_FIX12_OBJ (ss, &array[i]);
+      {
+#ifdef __GNUC__
+	/* Fork-local: fixing a reference reads the header of the object,
+	   which is most often a cache miss, so fetch it in advance.  The
+	   address may be stale or bogus, which is harmless here.  */
+	if (IGC_PREFETCH_DISTANCE < n - i)
+	  {
+	    mps_word_t word = XLI (array[i + IGC_PREFETCH_DISTANCE]);
+	    mps_word_t tag = word & IGC_TAG_MASK;
+	    if (tag != Lisp_Int0 && tag != Lisp_Int1 && tag != Lisp_Symbol)
+	      __builtin_prefetch ((void *) (word ^ tag), 1);
+	  }
+#endif
+	IGC_FIX12_OBJ (ss, &array[i]);
+      }
   }
   MPS_SCAN_END (ss);
   return MPS_RES_OK;
