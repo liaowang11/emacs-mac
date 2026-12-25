@@ -3989,7 +3989,7 @@ This function can return overlays outside of the current narrowing of
 the buffer if POS is outside of the narrowing.  */)
   (Lisp_Object pos, Lisp_Object sorted)
 {
-  ptrdiff_t len, noverlays;
+  ptrdiff_t noverlays;
   Lisp_Object *overlay_vec;
   Lisp_Object result;
 
@@ -3998,17 +3998,11 @@ the buffer if POS is outside of the narrowing.  */)
   if (!buffer_has_overlays ())
     return Qnil;
 
-  len = 10;
-  /* We can't use alloca here because overlays_at can call xrealloc.  */
-#ifdef HAVE_MPS
-  overlay_vec = igc_xalloc_lisp (len, __func__);
-#else
-  overlay_vec = xmalloc (len * sizeof *overlay_vec);
-#endif
-
-  /* Put all the overlays we want in a vector in overlay_vec.
-     Store the length in len.  */
-  noverlays = overlays_at (XFIXNUM (pos), true, &overlay_vec, &len, NULL);
+  /* Put all the overlays we want in a vector in overlay_vec.  It is on
+     the stack if it is small, since an xmalloc'ed one would need a GC
+     root with HAVE_MPS, and creating that is slow.  */
+  USE_SAFE_ALLOCA;
+  GET_OVERLAYS_AT (XFIXNUM (pos), overlay_vec, noverlays, NULL);
 
   if (!NILP (sorted))
     noverlays = sort_overlays (overlay_vec, noverlays,
@@ -4023,11 +4017,7 @@ the buffer if POS is outside of the narrowing.  */)
   if (!NILP (sorted))
     result = Fnreverse (result);
 
-#ifdef HAVE_MPS
-  igc_xfree (overlay_vec);
-#else
-  xfree (overlay_vec);
-#endif
+  SAFE_FREE ();
   return result;
 }
 
@@ -4059,26 +4049,25 @@ the buffer if BEG and/or END are outside of the narrowing.  */)
   if (!buffer_has_overlays ())
     return Qnil;
 
-  len = 10;
-#ifdef HAVE_MPS
-  overlay_vec = igc_xalloc_lisp (len, __func__);
-#else
-  overlay_vec = xmalloc (len * sizeof *overlay_vec);
-#endif
-
-  /* Put all the overlays we want in a vector in overlay_vec.
-     Store the length in len.  */
-  noverlays = overlays_in (XFIXNUM (beg), XFIXNUM (end), 1, &overlay_vec, &len,
-                           true, false, NULL);
+  /* Put all the overlays we want in a vector in overlay_vec, as in
+     Foverlays_at.  */
+  USE_SAFE_ALLOCA;
+  len = 40;
+  SAFE_NALLOCA (overlay_vec, 1, len);
+  noverlays = overlays_in (XFIXNUM (beg), XFIXNUM (end), false, &overlay_vec,
+			   &len, true, false, NULL);
+  if (noverlays > len)
+    {
+      len = noverlays;
+      SAFE_NALLOCA (overlay_vec, 1, len);
+      noverlays = overlays_in (XFIXNUM (beg), XFIXNUM (end), false,
+			       &overlay_vec, &len, true, false, NULL);
+    }
 
   /* Make a list of them all.  */
   result = Flist (noverlays, overlay_vec);
 
-#ifdef HAVE_MPS
-  igc_xfree (overlay_vec);
-#else
-  xfree (overlay_vec);
-#endif
+  SAFE_FREE ();
   return result;
 }
 
