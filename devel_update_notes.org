@@ -58,6 +58,17 @@ Merged GNU ~master~ at =6e3df2a4b3e= into ~emacs-mac-gnu_master_exp~.  Only four
 - ~frame_parms~ in =frame.c= gained entries for parameters without a handler (~display~, ~left~, ..., ~buried-buffer-list~) and a parallel ~enum x_frame_parameter~.  ~mac_frame_parm_handlers~ is indexed by position, so it needs a ~NULL~ for each, and ~mac-transparent-titlebar~ must be in the enum too.  Otherwise setting one of these parameters calls a garbage pointer.
 - ~canvas_prepare_for_display~ in =image.c= only replaced ~img->pixmap~, but the Mac port draws ~img->cg_image~, so every canvas was drawn black.  See ~image-tests-canvas-refresh/mac~.
 
+** Lisp threads and the GUI thread
+
+These are easy to break when merging master:
+
+- The Lisp main thread waits for events in ~mac_select~ with input blocked and the global lock released.  So ~interrupt_input_blocked~ is a sum over threads.  Handlers must save and restore only the share of their own thread (~input_blocked_by_other_threads~), and the GUI thread must neither change the count nor read input.
+- With several Lisp threads, ~mac_select~ alternates between the AppKit run loop and ~mac_gui_loop_once~.  It must not go back to the run loop while a view is locked for drawing (~mac_view_focus_count~).
+- A thread that exits or waits for another one calls ~mac_wake_up_select~, because it may have added timers.
+- Fatal signals can arrive while the GUI thread waits for Lisp or the other way round.  ~mac_defer_fatal_signal~ records them, and ~mac_process_deferred_fatal_signal~ handles them at a safe point.
+
+~test/src/macappkit-tests.el~ covers all of this, but needs a GUI session: it is skipped in batch mode.
+
 * Differences from NS port
 
 From Dec, 2019 post to emacs-devel by Yamamoto-san:
