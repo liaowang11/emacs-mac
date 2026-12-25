@@ -5851,7 +5851,8 @@ make_arena (struct igc *gc)
   size_t ngens = countof (gens);
   if (!read_gens (&ngens, gens))
     {
-      static const mps_gen_param_s default_gens[] = { { 16000, 0.5 } };
+      /* Fork-local: upstream has 16000.  See docs/igc.md.  */
+      static const mps_gen_param_s default_gens[] = { { 64000, 0.5 } };
       memcpy (gens, default_gens, sizeof (default_gens));
       ngens = countof (default_gens);
     }
@@ -5910,6 +5911,10 @@ make_handler_fmt (struct igc *gc)
   return make_dflt_fmt_2 (gc, alignof (struct handler));
 }
 
+/* Fork-local: segment size for AMC and AMCZ pools, and the size from
+   which an object gets a segment of its own.  */
+enum { IGC_AMC_SEGMENT_SIZE = 64 * 1024 };
+
 static mps_pool_t
 make_pool_with_class (struct igc *gc, mps_fmt_t fmt, mps_class_t cls, mps_awl_find_dependent_t find_dependent)
 {
@@ -5922,6 +5927,13 @@ make_pool_with_class (struct igc *gc, mps_fmt_t fmt, mps_class_t cls, mps_awl_fi
     MPS_ARGS_ADD (args, MPS_KEY_INTERIOR, true);
     if (find_dependent)
       MPS_ARGS_ADD (args, MPS_KEY_AWL_FIND_DEPENDENT, find_dependent);
+    /* Fork-local: with the default segments of 8 kB, most of the time
+       for a big heap goes to changing memory protection.  */
+    if (cls == mps_class_amc () || cls == mps_class_amcz ())
+      {
+	MPS_ARGS_ADD (args, MPS_KEY_EXTEND_BY, IGC_AMC_SEGMENT_SIZE);
+	MPS_ARGS_ADD (args, MPS_KEY_LARGE_SIZE, IGC_AMC_SEGMENT_SIZE);
+      }
     res = mps_pool_create_k (&pool, gc->arena, cls, args);
   }
   MPS_ARGS_END (args);
