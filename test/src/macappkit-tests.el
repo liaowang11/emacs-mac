@@ -24,8 +24,10 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'ert)
 (require 'ert-x)
+(require 'pixel-scroll)
 
 (defun macappkit-tests--hidden-frame-stays-hidden (parameter)
   "Check that setting PARAMETER on a hidden frame does not show it."
@@ -100,6 +102,33 @@
 (ert-deftest macappkit-tests-crash-in-gui-thread ()
   (skip-unless (eq window-system 'mac))
   (macappkit-tests--signal-auto-saves 'SEGV nil))
+
+;; Wheel events of the mac port have pixel deltas in a plist.
+
+(ert-deftest macappkit-tests-pixel-scroll-precision ()
+  (skip-unless (eq window-system 'mac))
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (dotimes (i 200) (insert (format "%d\n" i)))
+      (goto-char (point-min))
+      (pixel-scroll-precision-mode 1)
+      (unwind-protect
+          (let ((height (frame-char-height)))
+            (redisplay t)
+            (cl-flet ((scroll (type delta)
+                        (pixel-scroll-precision
+                         (list type (posn-at-point) 1
+                               (list :delta-y (/ delta 10)
+                                     :scrolling-delta-y delta)))
+                        (redisplay t)
+                        (+ (window-vscroll nil t)
+                           (* height
+                              (1- (line-number-at-pos (window-start)))))))
+              (should (= (scroll 'wheel-down -5.0) 5))
+              (should (= (scroll 'wheel-down -40.0) 45))
+              (should (= (scroll 'wheel-up 10.0) 35))))
+        (pixel-scroll-precision-mode -1)))))
 
 (provide 'macappkit-tests)
 

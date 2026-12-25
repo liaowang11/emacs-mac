@@ -673,6 +673,14 @@ to `pixel-scroll-precision-interpolation-factor'."
         (setq delta (- delta max-height)))
       (pixel-scroll-precision-scroll-up-page delta))))
 
+(defun pixel-scroll--event-delta-y (event)
+  "Return the vertical pixel delta of wheel EVENT, or nil if unknown."
+  (or (cdr (nth 4 event))
+      ;; Wheel events of the Mac port have a plist instead.  Clicks of a
+      ;; mouse wheel don't have this property.
+      (and (eq window-system 'mac)
+           (plist-get (nth 3 event) :scrolling-delta-y))))
+
 ;; FIXME: This doesn't _always_ work when there's an image above the
 ;; current line that is taller than the window, and scrolling can
 ;; sometimes be jumpy in that case.
@@ -686,8 +694,8 @@ wheel."
         (current-window (selected-window)))
     (when (framep window)
       (setq window (frame-selected-window window)))
-    (if (and (nth 4 event))
-        (let ((delta (round (cdr (nth 4 event)))))
+    (if-let* ((delta-y (pixel-scroll--event-delta-y event)))
+        (let ((delta (round delta-y)))
           (unless (zerop delta)
             (if (> (abs delta) (window-text-height window t))
                 (mwheel-scroll event nil)
