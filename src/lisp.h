@@ -5483,6 +5483,10 @@ extern void mac_release_autorelease_pool (void *);
 /* Defined in macappkit.m */
 extern bool mac_gui_thread_p (void);
 extern void mac_handle_alarm_signal (void);
+extern bool mac_defer_fatal_signal (int);
+extern void mac_process_deferred_fatal_signal (void);
+extern void mac_prepare_for_fatal_error (void);
+extern bool mac_gui_thread_abandoned (void);
 extern void mac_within_lisp_deferred_if_gui_thread (void (^) (void));
 
 /* Defined in emacs.c */
