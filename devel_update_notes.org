@@ -69,6 +69,10 @@ These are easy to break when merging master:
 
 ~test/src/macappkit-tests.el~ covers all of this, but needs a GUI session: it is skipped in batch mode.
 
+** First load of native-compiled files
+
+macOS checks a dynamic library the first time it is loaded, often with a network request.  This took 0.45 s per =.eln= file on average, and up to 3.5 s.  So the asynchronous compilation process opens each file once (~comp--compile-ctxt-to-file0~); the result is kept, also when the file is renamed.  Otherwise Emacs freezes again and again while it compiles packages after an update.
+
 * Differences from NS port
 
 From Dec, 2019 post to emacs-devel by Yamamoto-san:
