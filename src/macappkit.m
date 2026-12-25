@@ -3046,7 +3046,17 @@ mac_with_suppressed_transparent_titlebar( NSWindow* window, BOOL assumeTranspare
       NSWindow *parentWindow = oldWindow.parentWindow;
 
       if (parentWindow == nil)
-	[window orderWindow:NSWindowBelow relativeTo:[oldWindow windowNumber]];
+	{
+	  /* Keep a hidden window hidden.  Ordering it in would also make
+	     mac_show_frame_window skip attaching a child frame to its
+	     parent.  Minimized windows, background tabs, and windows of
+	     a hidden application are not visible either, but their
+	     frames are.  */
+	  if (oldWindow.isVisible || oldWindow.isMiniaturized
+	      || oldWindow.tabbedWindows != nil || [NSApp isHidden])
+	    [window orderWindow:NSWindowBelow
+		     relativeTo:[oldWindow windowNumber]];
+	}
       else
 	{
 	  [parentWindow addChildWindow:window ordered:NSWindowAbove];
@@ -4701,7 +4711,8 @@ mac_with_suppressed_transparent_titlebar( NSWindow* window, BOOL assumeTranspare
       [self setupWindow];
     }
 
-  if (([emacsWindow styleMask] & NSFullSizeContentViewWindowMask) != FRAME_UNDECORATED_ROUND (f))
+  if ((([emacsWindow styleMask] & NSFullSizeContentViewWindowMask) != 0)
+      != FRAME_UNDECORATED_ROUND (f))
     {
       [self setupWindow];
     }

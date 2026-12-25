@@ -27,6 +27,45 @@
 (require 'ert)
 (require 'ert-x)
 
+(defun macappkit-tests--hidden-frame-stays-hidden (parameter)
+  "Check that setting PARAMETER on a hidden frame does not show it."
+  (let ((frame (make-frame '((visibility . nil)))))
+    (unwind-protect
+        (progn
+          (should-not (frame-visible-p frame))
+          (set-frame-parameter frame parameter t)
+          (read-event nil nil 0.5)
+          (should-not (frame-visible-p frame))
+          (make-frame-visible frame)
+          (read-event nil nil 0.5)
+          (should (eq (frame-visible-p frame) t)))
+      (delete-frame frame t))))
+
+(ert-deftest macappkit-tests-hidden-frame-undecorated ()
+  (skip-unless (eq window-system 'mac))
+  (macappkit-tests--hidden-frame-stays-hidden 'undecorated))
+
+(ert-deftest macappkit-tests-hidden-frame-undecorated-round ()
+  (skip-unless (eq window-system 'mac))
+  (macappkit-tests--hidden-frame-stays-hidden 'undecorated-round))
+
+(ert-deftest macappkit-tests-lower-child-frame ()
+  "A child frame that was shown detached from its parent made this crash."
+  (skip-unless (eq window-system 'mac))
+  (let ((parameters `((parent-frame . ,(selected-frame)) (minibuffer . nil)
+                      (width . 10) (height . 3))))
+    ;; The parent window now has an empty list of child windows.
+    (delete-frame (make-frame parameters) t)
+    (let ((frame (make-frame `((visibility . nil) ,@parameters))))
+      (unwind-protect
+          (progn
+            (set-frame-parameter frame 'undecorated-round t)
+            (make-frame-visible frame)
+            (read-event nil nil 0.2)
+            (lower-frame frame)
+            (should (eq (frame-visible-p frame) t)))
+        (delete-frame frame t)))))
+
 ;; Deliver a signal to another GUI Emacs while its Lisp thread is waiting
 ;; for the GUI thread.
 
