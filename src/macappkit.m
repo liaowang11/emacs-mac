@@ -118,6 +118,14 @@ static void mac_within_lisp_deferred (void (^) (void));
 static void mac_within_lisp_deferred_unless_popup (void (^) (void));
 static void mac_wake_up_select (void);
 
+/* Whether the GUI thread has seen a request to terminate Emacs by a
+   signal.  Only used in the GUI thread.  */
+static bool mac_termination_requested_p;
+
+/* The popup menu being tracked, or nil.  Only used in the GUI
+   thread.  */
+static NSMenu *mac_tracked_popup_menu;
+
 static void mac_draw_queue_sync(void);
 
 #define MAC_SELECT_ALLOW_LISP_EVALUATION 1
@@ -11816,6 +11824,10 @@ static NSString *localizedMenuTitleForEdit, *localizedMenuTitleForHelp, *localiz
 
 - (void)popUpMenu:(NSMenu *)menu atLocationInEmacsView:(NSPoint)location
 {
+  if (mac_termination_requested_p)
+    return;
+
+  mac_tracked_popup_menu = menu;
   if (!mac_popup_menu_add_contextual_menu)
     [menu popUpMenuPositioningItem:nil atLocation:location inView:emacsView];
   else
@@ -11830,6 +11842,7 @@ static NSString *localizedMenuTitleForEdit, *localizedMenuTitleForHelp, *localiz
 
       [NSMenu popUpContextMenu:menu withEvent:event forView:emacsView];
     }
+  mac_tracked_popup_menu = nil;
 }
 
 @end				// EmacsFrameController (Menu)
@@ -12709,7 +12722,10 @@ create_and_show_dialog (struct frame *f, widget_value *first_wv)
 		  result = response;
 	      }
 	    while (response == NSModalResponseContinue
+		   && !mac_termination_requested_p
 		   && expiration.timeIntervalSinceNow > 0);
+	    if (mac_termination_requested_p)
+	      response = NSModalResponseAbort;
 	  });
       }
     while (response == NSModalResponseContinue);
@@ -17484,6 +17500,63 @@ static enum
   MAC_SELECT_COMMAND_SUSPEND	= 1 << 1
 } mac_select_next_command;
 
+/* Signal number of a termination request that `mac_defer_fatal_signal'
+   has recorded and the Lisp thread has not processed yet, or 0.  */
+static sig_atomic_t volatile mac_deferred_fatal_signal;
+
+/* Whether Emacs is terminating by such a request.  */
+static bool mac_orderly_termination_p;
+
+/* Whether the Lisp thread must not wait for the GUI thread anymore
+   because of a fatal error.  */
+static bool volatile mac_gui_thread_abandoned_p;
+
+/* Dispatch sources for telling the GUI thread about termination
+   requests.  */
+static dispatch_source_t mac_termination_sources[2];
+
+/* Leave modal sessions and menu tracking in the GUI thread, for which
+   the Lisp thread may be waiting, so the latter can process the
+   termination request.  */
+
+static void
+mac_handle_termination_request (void)
+{
+  eassert (pthread_main_np ());
+
+  mac_termination_requested_p = true;
+  if (popup_activated ())
+    {
+      [NSApp.mainMenu cancelTrackingWithoutAnimation];
+      [mac_tracked_popup_menu cancelTrackingWithoutAnimation];
+      if (NSApp.modalWindow)
+	[NSApp abortModal];
+    }
+}
+
+static void
+mac_init_termination_sources (void)
+{
+  static int const signals[] = {SIGHUP, SIGTERM};
+
+  for (int i = 0; i < ARRAYELTS (signals); i++)
+    {
+      /* This kind of dispatch source observes signals in addition to
+	 their handlers, and is never released.  */
+      dispatch_source_t source =
+	dispatch_source_create (DISPATCH_SOURCE_TYPE_SIGNAL, signals[i], 0,
+				dispatch_get_main_queue ());
+
+      if (source == NULL)
+	continue;
+      dispatch_source_set_event_handler (source, ^{
+	  mac_handle_termination_request ();
+	});
+      dispatch_resume (source);
+      mac_termination_sources[i] = source;
+    }
+}
+
 static void
 mac_init_thread_synchronization (void)
 {
@@ -17510,6 +17583,7 @@ mac_init_thread_synchronization (void)
 	dispatch_source_get_data (mac_select_dispatch_source);
     });
   dispatch_resume (mac_select_dispatch_source);
+  mac_init_termination_sources ();
 
   END_AUTORELEASE_POOL;
 }
@@ -17583,6 +17657,14 @@ mac_within_gui_and_here (void (^block_gui) (void),
 			 void (^block_here) (void))
 {
   eassert (!pthread_main_np ());
+  if (mac_gui_thread_abandoned_p)
+    {
+      /* Emacs is about to die.  A result left unset by BLOCK_GUI may
+	 crash it, but that is still better than waiting forever.  */
+      if (block_here)
+	block_here ();
+      return;
+    }
   eassert (mac_gui_queue.count <= 1);
 
   [mac_gui_queue enqueue:block_gui];
@@ -17784,6 +17866,76 @@ mac_handle_alarm_signal (void)
     write_one_byte_to_fd (mac_select_fds[1]);
 }
 
+/* Record the termination request SIG, which has been delivered to the
+   Lisp main thread, so `mac_process_deferred_fatal_signal' handles it
+   at a safe point.  Return false if it should be handled right now.
+
+   This is called in a signal handler.  Shutting down Emacs there is
+   not safe if the thread is interrupted in the middle of a hand-off to
+   the GUI thread: the shutdown would start another hand-off, take the
+   reply to the interrupted one, and leave both threads waiting for each
+   other, or the GUI thread executing a block whose context is gone.  */
+
+bool
+mac_defer_fatal_signal (int sig)
+{
+  if (!initialized || noninteractive || inhibit_window_system
+      || fatal_error_in_progress)
+    return false;
+
+  /* As in terminate_due_to_signal, make the next one really fatal.  */
+  signal (sig, SIG_DFL);
+  mac_deferred_fatal_signal = sig;
+  pending_signals = true;
+  /* Wake up mac_select in either way of waiting.  */
+  write_one_byte_to_fd (mac_select_fds[0]);
+  write_one_byte_to_fd (mac_select_fds[1]);
+
+  return true;
+}
+
+/* Terminate Emacs if `mac_defer_fatal_signal' has recorded a request
+   and it is safe to do so.  */
+
+void
+mac_process_deferred_fatal_signal (void)
+{
+  int sig = mac_deferred_fatal_signal;
+
+  if (sig == 0)
+    return;
+  if (input_blocked_p ())
+    {
+      pending_signals = true;
+      return;
+    }
+  mac_deferred_fatal_signal = 0;
+  mac_orderly_termination_p = true;
+  terminate_due_to_signal (sig, 40);
+}
+
+/* Prepare for shutting down Emacs because of a fatal error.  If the
+   GUI thread has crashed, or the Lisp thread has crashed or been
+   interrupted in the middle of a hand-off, then waiting for the GUI
+   thread would hang Emacs before it auto-saves.  So give up using the
+   GUI thread from now on.  This may be called in a signal handler.  */
+
+void
+mac_prepare_for_fatal_error (void)
+{
+  if (!mac_orderly_termination_p)
+    mac_gui_thread_abandoned_p = true;
+}
+
+/* Return true if the GUI thread is no longer used because of a fatal
+   error.  */
+
+bool
+mac_gui_thread_abandoned (void)
+{
+  return mac_gui_thread_abandoned_p;
+}
+
 /* Restrict/unrestrict buffer and glyph matrix access from the GUI
    thread to the case that no Lisp thread is running.  */
 
@@ -17850,6 +18002,13 @@ mac_select (int nfds, fd_set *rfds, fd_set *wfds, fd_set *efds,
 	  FD_ZERO (&rfds_fallback);
 	  rfds = &rfds_fallback;
 	}
+      if (mac_deferred_fatal_signal)
+	{
+	  /* Its wake-up byte may have been read above.  */
+	  errno = EINTR;
+	  return -1;
+	}
+
       FD_SET (mac_select_fds[0], rfds);
       if (nfds <= mac_select_fds[0])
 	nfds = mac_select_fds[0] + 1;
@@ -17897,7 +18056,7 @@ mac_select (int nfds, fd_set *rfds, fd_set *wfds, fd_set *efds,
   unblock_input ();
 
   /* unblock_input above might have read some events.  */
-  if (has_event_p || detect_input_pending ())
+  if (has_event_p || detect_input_pending () || mac_deferred_fatal_signal)
     {
       /* Pretend that `select' is interrupted by a signal.  */
       errno = EINTR;

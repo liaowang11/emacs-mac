@@ -448,6 +448,9 @@ terminate_due_to_signal (int sig, int backtrace_limit)
       if (! fatal_error_in_progress)
         {
           fatal_error_in_progress = 1;
+#ifdef HAVE_MACGUI
+	  mac_prepare_for_fatal_error ();
+#endif
 
           totally_unblock_input ();
           if (sig == SIGTERM || sig == SIGHUP || sig == SIGINT)

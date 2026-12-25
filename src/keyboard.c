@@ -8458,6 +8458,12 @@ process_pending_signals (void)
     return;
 #endif
   pending_signals = false;
+#ifdef HAVE_MACGUI
+  /* Reading input needs the GUI thread.  */
+  if (mac_gui_thread_abandoned ())
+    return;
+  mac_process_deferred_fatal_signal ();
+#endif
   handle_async_input ();
   do_pending_atimers ();
 }
