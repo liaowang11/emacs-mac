@@ -2234,6 +2234,12 @@ OSStatus
 install_application_handler (void)
 {
   mac_within_gui (^{
+      /* We don't restore windows.  Without this, AppKit asks whether to
+	 reopen them after some abnormal exits, and Emacs doesn't start
+	 until the user answers.  */
+      [NSUserDefaults.standardUserDefaults
+	  registerDefaults:@{@"ApplePersistenceIgnoreState" : @"YES"}];
+
       if (mac_operating_system_version.major >= 26)
 	/* Disable some event-related macOS 26 features so as to avoid
 	   the following problems:
