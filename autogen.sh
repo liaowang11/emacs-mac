@@ -261,6 +261,10 @@ Please report any problems with this script to bug-gnu-emacs@gnu.org .'
     mv aclocal.m4.tmp aclocal.m4
   fi || exit
 
+  # Fork-local: likewise for mps, as for exec below.  Its configure.ac
+  # needs no macros from elsewhere, and aclocal would require automake.
+  echo "" > mps/aclocal.m4
+
   echo "Running 'autoreconf -fi -I m4' ..."
 
   ## Let autoreconf figure out what, if anything, needs doing.
