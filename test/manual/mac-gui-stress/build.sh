@@ -17,6 +17,9 @@ rm -rf "$name.app"; cp -R inst/Applications/Emacs.app "$name.app"; chmod -R u+w 
 for k in CFBundleIdentifier=org.gnu.$name CFBundleName=$name CFBundleDisplayName=$name; do
   /usr/bin/plutil -replace ${k%%=*} -string ${k#*=} "$name.app/Contents/Info.plist"
 done
-/usr/bin/codesign -f -s - "$name.app" 2>/dev/null
+# Everything in MacOS counts as code, and has to be signed before the bundle.
+find "$name.app/Contents/MacOS" -type f ! -name Emacs -exec /usr/bin/codesign -f -s - {} + 2> sign.log \
+  && /usr/bin/codesign -f -s - "$name.app" 2>> sign.log && /usr/bin/codesign --verify "$name.app" 2>> sign.log \
+  || { cat sign.log; exit 1; }
 "$dir/src/emacs" -Q --batch --eval '(princ (format "%s mps=%s\n" emacs-version (featurep (quote mps))))'
 echo "built $dir/$name.app"
