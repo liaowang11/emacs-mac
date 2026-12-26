@@ -5,7 +5,7 @@
 # has its own bundle identifier and does not get in the way of another Emacs.
 set -eu
 src=$(cd "$(dirname "$0")/../../.." && pwd); dir=$1 name=$2; shift 2
-mkdir -p "$dir"; /usr/bin/rsync -a --exclude .git --exclude '*.app' "$src/" "$dir/"; cd "$dir"
+mkdir -p "$dir"; /usr/bin/rsync -a --exclude .git --exclude '/*.app' "$src/" "$dir/"; cd "$dir"
 [ -f configure ] || ./autogen.sh autoconf > autogen.log 2>&1 || { tail -20 autogen.log; exit 1; }
 [ -f Makefile ] || ./configure --prefix="$dir/inst" --enable-mac-app="$dir/inst/Applications" \
   --without-native-compilation --with-gnutls=ifavailable --with-xml2=ifavailable \

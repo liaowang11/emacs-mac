@@ -9,6 +9,7 @@
 # macOS delivers mouse movements only then.
 set -u
 app=$1 kind=$2 secs=$3 seed=$4 gens=${5:-}
+[ -d "$app" ] || { echo "no such app: $app"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 out=${STRESS_DIR:-/tmp/mac-gui-stress}; mkdir -p "$out/home"
 o=$out/$(basename "$app" .app)-$kind-$seed${gens:+-gens}; rm -f "$o" "$o".*
