@@ -31,5 +31,7 @@ done
 [ $r = CRASH ] && grep -q ' END ' "$o" && r=ok
 echo "$r $(basename "$o") errors=$(grep -c ERR "$o") $(tail -1 "$o" | cut -c1-200)"
 grep ERR "$o" | cut -c10-160 | sort | uniq -c | sort -rn | head -3
-[ $r = ok ] || grep -v ApplePersistence "$o.err" | head -${LINES_ERR:-40}
+# A hang: the stacks of the GUI thread and the Lisp thread, one line for each frame.
+[ $r = HANG ] && awk '/Thread_/ { n++; d = 0 } n && n < 4 && / \(in / && d++ < 60 { sub(/^[ +!:|]*/, ""); print substr($0, 1, 110) }' "$o.sample"
+[ $r = ok ] || grep -v -e ApplePersistence -e 'unexpected menu tracking' "$o.err" | head -${LINES_ERR:-40}
 [ $r = ok ]

@@ -59,4 +59,10 @@ int emacs_module_init (struct emacs_runtime *rt)
   dispatch_source_t t = dispatch_source_create (DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue ()); static dispatch_source_t keep; keep = t;
   dispatch_source_set_timer (t, DISPATCH_TIME_NOW, NSEC_PER_SEC / 2, 0);
   dispatch_source_set_event_handler (t, ^{ NSWindow *w = win (); if (w) [NSApp postEvent:[NSEvent mouseEventWithType:2 location:NSMakePoint (50, 50) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0] atStart:NO]; });
-  dispatch_resume (t); return 0; }
+  dispatch_resume (t);
+  /* In the active app, menus take no notice of posted keys: close them.  */
+  [NSNotificationCenter.defaultCenter addObserverForName:NSMenuDidBeginTrackingNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+      NSMenu *menu = n.object;
+      NSTimer *c = [NSTimer timerWithTimeInterval:0.4 repeats:NO block:^(NSTimer *x) { [menu cancelTracking]; }];
+      [NSRunLoop.mainRunLoop addTimer:c forMode:NSRunLoopCommonModes]; [NSRunLoop.mainRunLoop addTimer:c forMode:NSEventTrackingRunLoopMode]; }];
+  return 0; }
