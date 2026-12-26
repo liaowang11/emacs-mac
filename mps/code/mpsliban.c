@@ -131,7 +131,15 @@ mps_clock_t mps_clock(void)
      has a very wide clock type, trim or truncate it. */
   assert(sizeof(mps_clock_t) >= sizeof(clock_t));
 
+#if defined(__APPLE__)
+  /* clock() calls getrusage() on macOS, which is so slow that it takes a
+     noticeable part of the time of a collection, and it adds up the
+     time of all threads.  This is in the unit of CLOCKS_PER_SEC, too. */
+  return (mps_clock_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                       / (1000000000 / CLOCKS_PER_SEC));
+#else
   return (mps_clock_t)clock();
+#endif
 }
 
 
