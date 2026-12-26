@@ -676,6 +676,21 @@ typedef NSInteger NSGlyphProperty;
 @class EmacsView;
 @class EmacsOverlayView;
 
+#ifdef HAVE_MPS
+/* A Cocoa object is invisible to the MPS-based collector, which moves
+   Lisp objects.  An object that stores a reference to a Lisp object
+   also holds one of these, which keeps the Lisp object alive and in
+   place until it is deallocated.  */
+
+@interface EmacsGCRoot : NSObject
+{
+  void **cell;
+}
+/* POINTER is either a pointer to a Lisp object or a Lisp_Object.  */
+- (instancetype)initWithPointer:(void *)pointer;
+@end
+#endif
+
 /* Class for delegate of NSWindow and NSToolbar (see its Toolbar
    category declared later).  It also becomes that target of
    frame-dependent actions such as those from font panels.  */
@@ -685,6 +700,11 @@ typedef NSInteger NSGlyphProperty;
   /* The Emacs frame corresponding to the NSWindow that
      EmacsFrameController object is associated with as delegate.  */
   struct frame *emacsFrame;
+#ifdef HAVE_MPS
+  /* Keeps emacsFrame in place.  Other references to frames in the mac
+     port code rely on this, too.  */
+  EmacsGCRoot *emacsFrameRoot;
+#endif
 
   /* Window and view for the Emacs frame.  */
   EmacsWindow *emacsWindow;
@@ -978,6 +998,9 @@ typedef NSInteger NSGlyphProperty;
 {
   /* Emacs scroll bar for the scroller.  */
   struct scroll_bar *emacsScrollBar;
+#ifdef HAVE_MPS
+  EmacsGCRoot *emacsScrollBarRoot;
+#endif
 
   /* The size of the scroller knob track area in pixels.  */
   CGFloat knobSlotSpan;
@@ -1094,11 +1117,15 @@ typedef NSInteger NSGlyphProperty;
 @interface EmacsMenu : NSMenu
 @end
 
-/* Lisp_Object wrapper that does not protect the contents from GC.  */
+/* Lisp_Object wrapper that does not protect the contents from GC,
+   except with MPS, where it does.  */
 
 @interface EmacsWeakLispObject : NSObject
 {
   Lisp_Object object;
+#ifdef HAVE_MPS
+  EmacsGCRoot *objectRoot;
+#endif
 }
 - (instancetype)initWithLispObject:(Lisp_Object)anObject;
 - (Lisp_Object)lispObject;

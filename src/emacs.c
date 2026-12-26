@@ -1460,6 +1460,9 @@ android_emacs_init (int argc, char **argv, char *dump_file)
 
 #ifdef HAVE_MPS
   init_igc ();
+# ifdef HAVE_MACGUI
+  mac_register_gui_thread ();
+# endif
 #endif
 
   /* This is needed early because load_pdump can call 'float-time' (via

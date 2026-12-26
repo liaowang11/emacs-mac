@@ -358,7 +358,7 @@ struct mac_output
 struct scroll_bar {
 
   /* These fields are shared by all vectors.  */
-  union vectorlike_header header;
+  struct vectorlike_header header;
 
   /* The window we're a scroll bar for.  */
   Lisp_Object window;
@@ -760,6 +760,9 @@ extern void mac_start_animation (Lisp_Object, Lisp_Object);
 extern CFTypeRef mac_sound_create (Lisp_Object, Lisp_Object);
 extern void mac_sound_play (CFTypeRef, Lisp_Object, Lisp_Object);
 extern void mac_within_gui (void (^block) (void));
+#ifdef HAVE_MPS
+extern void mac_register_gui_thread (void);
+#endif
 
 #if DRAWING_USE_GCD
 #define MAC_BEGIN_DRAW_TO_FRAME(f, gc, rect, context)			\

@@ -93,6 +93,9 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 #include "treesit.h"
 #include "termchar.h"
 #include "keyboard.h"
+#ifdef HAVE_MACGUI
+#include <os/lock.h>
+#endif
 #ifdef HAVE_WINDOW_SYSTEM
 #include TERM_HEADER
 #endif /* HAVE_WINDOW_SYSTEM */
@@ -1094,6 +1097,18 @@ set_state (enum igc_state state)
     }
 }
 
+#ifdef HAVE_MACGUI
+/* The GUI thread of the mac port creates and destroys roots for the
+   Lisp objects that Cocoa objects refer to, possibly while a Lisp
+   thread is running.  */
+static os_unfair_lock roots_lock = OS_UNFAIR_LOCK_INIT;
+static void lock_roots (void) { os_unfair_lock_lock (&roots_lock); }
+static void unlock_roots (void) { os_unfair_lock_unlock (&roots_lock); }
+#else
+static void lock_roots (void) { }
+static void unlock_roots (void) { }
+#endif
+
 /* Check if root R to conflicts with existing roots of GC.  */
 
 static void
@@ -1123,6 +1138,7 @@ static struct igc_root_list *
 register_root (struct igc *gc, mps_root_t root, void *start, void *end,
 	       bool ambig, const char *label)
 {
+  lock_roots ();
   igc_assert (label != NULL);
   if (is_in_telemetry_filter (IGC_EVC_USER))
     {
@@ -1139,7 +1155,9 @@ register_root (struct igc *gc, mps_root_t root, void *start, void *end,
     .label = label,
   };
   check_root (gc, &r);
-  return igc_root_list_push (&gc->roots, &r);
+  struct igc_root_list *entry = igc_root_list_push (&gc->roots, &r);
+  unlock_roots ();
+  return entry;
 }
 
 /* Remove the root described by R from the list of known roots
@@ -1150,7 +1168,9 @@ deregister_root (struct igc_root_list *r)
 {
   struct igc_root root;
   eassume (r != NULL);
+  lock_roots ();
   igc_root_list_remove (&root, &r->d.gc->roots, r);
+  unlock_roots ();
   return root.root;
 }
 
@@ -3194,7 +3214,7 @@ fix_xwidget (mps_ss_t ss, struct xwidget *w)
   MPS_SCAN_BEGIN (ss)
   {
     IGC_FIX_CALL_FN (ss, w, fix_vectorlike);
-# if defined (NS_IMPL_COCOA)
+# if defined (NS_IMPL_COCOA) || defined (HAVE_MACGUI)
     IGC_FIX12_PVEC (ss, &w->xv);
 # elif defined USE_GTK
     IGC_FIX12_PVEC (ss, &w->embedder);
@@ -3682,10 +3702,13 @@ igc_root_create_n (Lisp_Object start[], size_t n)
 static igc_root_list *
 root_find (void *start)
 {
-  for (igc_root_list *r = global_igc->roots; r; r = r->next)
+  igc_root_list *r;
+  lock_roots ();
+  for (r = global_igc->roots; r; r = r->next)
     if (r->d.start == start)
-      return r;
-  return NULL;
+      break;
+  unlock_roots ();
+  return r;
 }
 
 #ifdef ENABLE_CHECKING
@@ -3926,10 +3949,11 @@ igc_thread_remove (void **pinfo)
   mps_thread_dereg (deregister_thread (t));
 }
 
-#ifdef HAVE_NTGUI
+#if defined HAVE_NTGUI || defined HAVE_MACGUI
 
 /* On MS-Windows we start Non-Lisp threads that need to access Lisp
-   objects.  These need to be registered with MPS.  */
+   objects.  These need to be registered with MPS.  The mac port uses
+   this for its GUI thread.  */
 void *
 w32_add_non_lisp_thread (void *thread_stack_bottom)
 {

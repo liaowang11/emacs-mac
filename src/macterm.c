@@ -47,6 +47,9 @@ along with GNU Emacs Mac port.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "atimer.h"
 #include "font.h"
 #include "menu.h"
+#ifdef HAVE_MPS
+#include "igc.h"
+#endif
 
 
 
@@ -5624,6 +5627,10 @@ mac_term_init (Lisp_Object display_name, char *xrm_option, char *resource_name)
 
   if (!mac_initialized)
     {
+#ifdef HAVE_MPS
+      igc_root_create_ambig (&one_mac_display_info, &one_mac_display_info + 1,
+			     "mac-display-info");
+#endif
       mac_initialize ();
       mac_initialized = 1;
     }

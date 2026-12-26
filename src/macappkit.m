@@ -38,6 +38,10 @@ along with GNU Emacs Mac port.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "menu.h"
 #include "atimer.h"
 #include "regex-emacs.h"
+#ifdef HAVE_MPS
+#include "igc.h"
+#include <malloc/malloc.h>
+#endif
 
 #import "macappkit.h"
 #import <objc/runtime.h>
@@ -2786,6 +2790,32 @@ mac_with_suppressed_transparent_titlebar( NSWindow* window, BOOL assumeTranspare
 
 @end				// EmacsWindow
 
+#ifdef HAVE_MPS
+@implementation EmacsGCRoot
+
+- (instancetype)initWithPointer:(void *)pointer
+{
+  self = [self init];
+  if (self == nil)
+    return nil;
+
+  cell = igc_xzalloc_ambig (sizeof *cell, "mac-cocoa-object");
+  *cell = pointer;
+
+  return self;
+}
+
+- (void)dealloc
+{
+  igc_xfree (cell);
+#if !USE_ARC
+  [super dealloc];
+#endif
+}
+
+@end				// EmacsGCRoot
+#endif
+
 @implementation EmacsFrameController
 
 - (instancetype)initWithEmacsFrame:(struct frame *)f
@@ -2795,6 +2825,9 @@ mac_with_suppressed_transparent_titlebar( NSWindow* window, BOOL assumeTranspare
     return nil;
 
   emacsFrame = f;
+#ifdef HAVE_MPS
+  emacsFrameRoot = [[EmacsGCRoot alloc] initWithPointer:f];
+#endif
 
   [self setupEmacsView];
   [self setupWindow];
@@ -5126,15 +5159,15 @@ Lisp_Object
 mac_set_tab_group_tab_bar_visible_p (struct frame *f, Lisp_Object value)
 {
   EmacsWindow *window = FRAME_MAC_WINDOW_OBJECT (f);
-  Lisp_Object __block result = Qnil;
+  Lisp_Object result = Qnil, *result_loc = &result;
 
   mac_within_app (^{
       NSInteger count = window.tabbedWindows.count;
 
       if ((count != 0) == !NILP (value))
-	result = Qnil;
+	*result_loc = Qnil;
       else if (count > 1)
-	result = build_string ("Tab bar cannot be made invisible because of multiple tabs");
+	*result_loc = build_string ("Tab bar cannot be made invisible because of multiple tabs");
       else
 	{
 	      [window exitTabGroupOverview];
@@ -5147,7 +5180,7 @@ mac_set_tab_group_tab_bar_visible_p (struct frame *f, Lisp_Object value)
 	      [[NSUserDefaults standardUserDefaults]
 		removeObjectForKey:[@"NSWindowTabbingShoudShowTabBarKey-"
 				       stringByAppendingString:window.tabbingIdentifier]];
-	      result = Qt;
+	      *result_loc = Qt;
 	}
     });
 
@@ -5382,10 +5415,10 @@ Lisp_Object
 mac_get_tab_group_selected_frame (struct frame *f)
 {
   NSWindow *window = FRAME_MAC_WINDOW_OBJECT (f);
-  Lisp_Object __block result = Qnil;
+  Lisp_Object result = Qnil, *result_loc = &result;
 
   if ([window respondsToSelector:@selector(tabGroup)])
-    mac_within_gui (^{result = window.tabGroup.selectedWindow.lispFrame;});
+    mac_within_gui (^{*result_loc = window.tabGroup.selectedWindow.lispFrame;});
   else if (!window.hasTitleBar)
     ;
 #if 1
@@ -5395,9 +5428,9 @@ mac_get_tab_group_selected_frame (struct frame *f)
 	  window._windowStackController;
 
 	if (stackController == nil)
-	  XSETFRAME (result, f);
+	  XSETFRAME (*result_loc, f);
 	else
-	  result = stackController.selectedWindow.lispFrame;
+	  *result_loc = stackController.selectedWindow.lispFrame;
       });
 #else  /* This only works for visible frames.  */
   else if ([window respondsToSelector:@selector(tabbedWindows)])
@@ -5405,7 +5438,7 @@ mac_get_tab_group_selected_frame (struct frame *f)
 	NSArrayOf (NSWindow *) *tabbedWindows = window.tabbedWindows;
 
 	if (tabbedWindows == nil)
-	  XSETFRAME (result, f);
+	  XSETFRAME (*result_loc, f);
 	else
 	  {
 	    NSWindow * __block selectedWindow = nil;
@@ -5420,7 +5453,7 @@ mac_get_tab_group_selected_frame (struct frame *f)
 	      }];
 
 	    if (selectedWindow)
-	      result = selectedWindow.lispFrame;
+	      *result_loc = selectedWindow.lispFrame;
 	  }
       });
 #endif
@@ -5432,7 +5465,7 @@ Lisp_Object
 mac_get_tab_group_frames (struct frame *f)
 {
   NSWindow *window = FRAME_MAC_WINDOW_OBJECT (f);
-  Lisp_Object __block result = Qnil;
+  Lisp_Object result = Qnil, *result_loc = &result;
 
   if ([window respondsToSelector:@selector(tabGroup)])
     mac_within_gui (^{
@@ -5441,9 +5474,9 @@ mac_get_tab_group_frames (struct frame *f)
 	    Lisp_Object frame = tabbedWindow.lispFrame;
 
 	    if (!NILP (frame))
-	      result = Fcons (frame, result);
+	      *result_loc = Fcons (frame, *result_loc);
 	  }
-	result = Fnreverse (result);
+	*result_loc = Fnreverse (*result_loc);
       });
   else if (!window.hasTitleBar)
     ;
@@ -5455,7 +5488,7 @@ mac_get_tab_group_frames (struct frame *f)
 	if (tabbedWindows == nil)
 	  {
 	    XSETFRAME (frame, f);
-	    result = Fcons (frame, result);
+	    *result_loc = Fcons (frame, *result_loc);
 	  }
 	else
 	  {
@@ -5463,9 +5496,9 @@ mac_get_tab_group_frames (struct frame *f)
 	      {
 		frame = tabbedWindow.lispFrame;
 		if (!NILP (frame))
-		  result = Fcons (frame, result);
+		  *result_loc = Fcons (frame, *result_loc);
 	      }
-	    result = Fnreverse (result);
+	    *result_loc = Fnreverse (*result_loc);
 	  }
       });
 
@@ -7395,6 +7428,15 @@ event_phase_to_symbol (NSEventPhase phase)
 	  || !NILP (focus_follows_mouse)))
     {
       static Lisp_Object last_mouse_window;
+#ifdef HAVE_MPS
+      static bool last_mouse_window_rooted_p;
+      if (!last_mouse_window_rooted_p)
+	{
+	  igc_root_create_ambig (&last_mouse_window, &last_mouse_window + 1,
+				 "last-mouse-window");
+	  last_mouse_window_rooted_p = true;
+	}
+#endif
       Lisp_Object window = window_from_coordinates (f, point.x, point.y, 0,
 						    false, false, false);
 
@@ -8205,7 +8247,14 @@ set_global_focus_view_frame (struct frame *f)
     }
   FRAME_CG_CONTEXT (f) = [[NSGraphicsContext currentContext] CGContext];
 #if DRAWING_USE_GCD
+#ifdef HAVE_MPS
+  /* A block for the drawing queue may read a frame or a font, which MPS
+     may have protected.  MPS handles an access to them only in the
+     threads it knows, and those of the queue are not.  */
+  if (false)
+#else
   if (mac_drawing_use_gcd)
+#endif
     {
       if (global_focus_drawing_queue == NULL)
         {
@@ -9208,6 +9257,10 @@ static BOOL NonmodalScrollerPagingBehavior;
 - (void)setEmacsScrollBar:(struct scroll_bar *)bar
 {
   emacsScrollBar = bar;
+#ifdef HAVE_MPS
+  MRC_RELEASE (emacsScrollBarRoot);
+  emacsScrollBarRoot = bar ? [[EmacsGCRoot alloc] initWithPointer:bar] : nil;
+#endif
 }
 
 - (struct scroll_bar *)emacsScrollBar
@@ -11220,7 +11273,7 @@ create_ok_cancel_buttons_view (void)
 Lisp_Object
 mac_font_dialog (struct frame *f)
 {
-  Lisp_Object __block result = Qnil;
+  Lisp_Object result = Qnil, *result_loc = &result;
 
   mac_menu_set_in_use (true);
   mac_within_gui_allowing_inner_lisp (^{
@@ -11256,7 +11309,7 @@ mac_font_dialog (struct frame *f)
 	{
 	  selectedFont = [fontManager convertFont:[fontManager selectedFont]];
 	  if (selectedFont)
-	    result = macfont_nsctfont_to_spec ((__bridge void *) selectedFont);
+	    *result_loc = macfont_nsctfont_to_spec ((__bridge void *) selectedFont);
 	}
 
       [fontPanel setAccessoryView:savedAccessoryView];
@@ -11344,7 +11397,8 @@ static NSString *localizedMenuTitleForEdit, *localizedMenuTitleForHelp, *localiz
 	 defined, because NSGetSizeAndAlignment does not support bit
 	 fields (at least as of Mac OS X 10.5).  */
       EmacsWeakLispObject *weakLispObject =
-	[[EmacsWeakLispObject alloc] initWithLispObject:wv->help];
+	[[EmacsWeakLispObject alloc]
+	  initWithLispObject:gc_handle_value (wv->help)];
       item.representedObject = weakLispObject;
       MRC_RELEASE (weakLispObject);
 
@@ -11623,6 +11677,10 @@ static NSString *localizedMenuTitleForEdit, *localizedMenuTitleForHelp, *localiz
     return nil;
 
   object = anObject;
+#ifdef HAVE_MPS
+  if (STRINGP (object) || CONSP (object) || VECTORLIKEP (object))
+    objectRoot = [[EmacsGCRoot alloc] initWithPointer:XLP (object)];
+#endif
 
   return self;
 }
@@ -12882,7 +12940,7 @@ mac_export_frames (Lisp_Object frames, Lisp_Object type)
   if (EQ (type, Qpng))
     {
       EmacsFrameController *frameController = FRAME_CONTROLLER (f);
-      Lisp_Object __block string = Qnil;
+      Lisp_Object string = Qnil, *string_loc = &string;
 
       mac_within_gui (^{
 	  NSBitmapImageRep *bitmap = [frameController bitmapImageRep];
@@ -12891,7 +12949,7 @@ mac_export_frames (Lisp_Object frames, Lisp_Object type)
 				 properties:@{}];
 
 	  if (data)
-	    string = [data lispString];
+	    *string_loc = [data lispString];
 	});
       result = string;
     }
@@ -17660,7 +17718,11 @@ mac_gui_loop_once (void)
    calling thread must not be the GUI thread.  BLOCK will be executed
    in its own autorelease pool.  So if you want to bring back
    NSObjects from BLOCK via __block or global variables, make sure
-   they are retained for non-ARC environments.  */
+   they are retained for non-ARC environments.
+
+   To bring back a Lisp object, let BLOCK store it through a pointer to
+   a variable of the caller.  A __block variable is moved into the heap
+   when BLOCK is enqueued, and MPS does not scan that.  */
 
 void
 mac_within_gui (void (^block) (void))
@@ -17705,6 +17767,11 @@ mac_within_gui_and_here (void (^block_gui) (void),
 	  void (^block) (void) = [queue dequeue];
 
 	  block ();
+#ifdef HAVE_MPS
+	  void *start = (__bridge void *) block;
+	  if (malloc_size (start))
+	    igc_destroy_root_with_start (start);
+#endif
 	}
       while (queue.count);
       MRC_RELEASE (queue);
@@ -17766,7 +17833,18 @@ mac_within_lisp_deferred (void (^block) (void))
   eassert (pthread_main_np ());
   eassert (block);
 
-  [mac_deferred_lisp_queue enqueue:(MRC_AUTORELEASE ([block copy]))];
+  block = MRC_AUTORELEASE ([block copy]);
+#ifdef HAVE_MPS
+  /* The caller's variables are gone when the block is called, so it has
+     to protect the Lisp objects it captured by itself.  A block that
+     captures nothing is not in the heap.  */
+  void *start = (__bridge void *) block;
+  size_t size = malloc_size (start);
+  if (size)
+    igc_root_create_ambig (start, (char *) start + size,
+			   "mac-deferred-block");
+#endif
+  [mac_deferred_lisp_queue enqueue:block];
 }
 
 /* Ask execution of BLOCK to the Lisp thread.  Process BLOCK
@@ -18253,6 +18331,26 @@ mac_gui_thread_p (void)
 {
   return initialized && pthread_main_np ();
 }
+
+#ifdef HAVE_MPS
+/* Make the GUI thread known to MPS.  It has to be scanned for
+   references to Lisp objects, and handle accesses to protected memory
+   that contains them.  This has to be called in the Lisp thread after
+   the initialization of MPS and before the GUI thread accesses any Lisp
+   object.  */
+
+void
+mac_register_gui_thread (void)
+{
+  /* There is no GUI thread when dumping.  */
+  if (pthread_main_np ())
+    return;
+
+  mac_within_gui (^{
+      w32_add_non_lisp_thread (pthread_get_stackaddr_np (pthread_self ()));
+    });
+}
+#endif
 
 /* The entry point of the main/initial thread.  */
 

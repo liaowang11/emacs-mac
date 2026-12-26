@@ -73,6 +73,9 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 @interface XwWebView : WKWebView
 <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property struct xwidget *xw;
+#if defined HAVE_MPS && defined HAVE_MACGUI
+@property(retain) EmacsGCRoot *xwRoot;
+#endif
 /* Map url to whether javascript is blocked by
    'Content-Security-Policy' sandbox without allow-scripts.  */
 @property(retain) NSMutableDictionary *urlScriptBlocked;
@@ -106,6 +109,9 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
   if (self)
     {
       self.xw = xw;
+#if defined HAVE_MPS && defined HAVE_MACGUI
+      self.xwRoot = [[EmacsGCRoot alloc] initWithPointer:xw];
+#endif
 #if !USE_ARC
       self.urlScriptBlocked = [[[NSMutableDictionary alloc] init]
                                 autorelease];

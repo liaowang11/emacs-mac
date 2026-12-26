@@ -79,6 +79,8 @@ cdr_chain_length (Lisp_Object list)
 
 /* Binary search tree to record Lisp objects on the traversal stack,
    used for checking circularity in the conversion from a Lisp object.
+   It is ordered by address, so the nodes have to be on the C stack,
+   which prevents MPS from moving the objects.
    We assume deletion of a node happens only if its children are
    leaves. */
 
@@ -99,9 +101,9 @@ static struct bstree_node **
 bstree_find (struct bstree_node **bstree, Lisp_Object obj)
 {
   while (*bstree)
-    if (XHASH (obj) < XHASH ((*bstree)->obj))
+    if (XLI (obj) < XLI ((*bstree)->obj))
       bstree = &(*bstree)->left;
-    else if (XHASH (obj) > XHASH ((*bstree)->obj))
+    else if (XLI (obj) > XLI ((*bstree)->obj))
       bstree = &(*bstree)->right;
     else
       break;

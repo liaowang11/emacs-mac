@@ -158,7 +158,7 @@ void igc_dump_check_object_starts (Lisp_Object relocs, void *dump_base,
 void *igc_make_dump (size_t nbytes);
 void igc_switch_specpdl_rank (bool ambig);
 
-#ifdef HAVE_NTGUI
+#if defined HAVE_NTGUI || defined HAVE_MACGUI
 /* Union that is expected to be aligned as MPS expects from stack bottom.  */
 typedef union
 {
