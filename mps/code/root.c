@@ -253,6 +253,11 @@ static Res rootCreateProtectable(Root *rootReturn, Arena arena,
     }
   }
 
+  /* A root that is not protectable has an empty protected range, which
+     cannot intersect with another.  With many roots the loop is slow. */
+  if (!root->protectable)
+    goto done;
+
   /* Check that this root doesn't intersect with any other root */
   RING_FOR(node, &ArenaGlobals(arena)->rootRing, next) {
     Root trial = RING_ELT(Root, arenaRing, node);
@@ -269,6 +274,7 @@ static Res rootCreateProtectable(Root *rootReturn, Arena arena,
     }
   }
 
+done:
   AVERT(Root, root);
 
   *rootReturn = root;
