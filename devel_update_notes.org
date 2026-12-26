@@ -86,6 +86,8 @@ MPS moves objects, and sees only the memory it knows.  In the Mac port that need
 - ~one_mac_display_info~ is a root.
 - The list of roots has a lock, because the GUI thread creates and destroys roots while a Lisp thread may be running.
 - ~mps_clock~ does not use ~clock~ on macOS, where that is slow and made pauses several times longer.
+- MPS looks for overlaps only when a new root has memory protection.  The search went through all roots, and a session with many native-compiled files has thousands: it took over a third of the time.
+- Native code is never unloaded with MPS.  So the dump also refers to =charscript= and =emoji-zwj= in =native-lisp=, outside =preloaded=.  A bundle that has only the preloaded files does not start.
 
 * Differences from NS port
 
