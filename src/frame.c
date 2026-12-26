@@ -54,6 +54,10 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #endif
 #include "pdumper.h"
 
+#ifdef HAVE_MPS
+# include "igc.h"
+#endif
+
 /* The currently selected frame.  */
 Lisp_Object selected_frame;
 
@@ -7363,11 +7367,19 @@ init_frame_once_for_pdumper (void)
 {
   PDUMPER_RESET_LV (Vframe_list, Qnil);
   PDUMPER_RESET_LV (selected_frame, Qnil);
+#ifdef HAVE_MPS
+  igc_root_create_exact_ptr (&last_nonminibuf_frame);
+#endif
 }
 
 void
 syms_of_frame (void)
 {
+#ifdef HAVE_MPS
+  old_selected_frame = Qnil;
+  staticpro (&old_selected_frame);
+#endif
+
   DEFSYM (Qframep, "framep");
   DEFSYM (Qframe_live_p, "frame-live-p");
   DEFSYM (Qframe_windows_min_size, "frame-windows-min-size");

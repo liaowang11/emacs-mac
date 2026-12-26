@@ -28,6 +28,11 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "intervals.h"
 #include "category.h"
 
+#ifdef HAVE_MPS
+# include "igc.h"
+# include "pdumper.h"
+#endif
+
 /* Make syntax table lookup grant data in gl_state.  */
 #define SYNTAX(c) syntax_property (c, 1)
 #define SYNTAX_ENTRY(c) syntax_property_entry (c, 1)
@@ -236,7 +241,14 @@ SYNTAX_MATCH (int c)
 }
 
 /* A "dummy" value we never dereference, distinct from NULL.  */
-#define uninitialized_interval ((INTERVAL) (intptr_t) 1u)
+#define uninitialized_interval (((INTERVAL) NULL) + 2)
+#ifdef HAVE_MPS
+/* Among other places, uninitialized_interval is used to initialize
+   gl_state.forward_i.  We scan gl_state.forward_i as exact_ptr root and
+   we assume that raw pointers are word aligned addresses.  Unaligned
+   addresses would trigger assertions in igc.c.  */
+static_assert ((size_t) uninitialized_interval % word_size == 0);
+#endif
 
 /* This should be called with FROM at the start of forward
    search, or after the last position of the backward search.  It
@@ -3748,6 +3760,16 @@ init_syntax_once (void)
   char_table_set_range (Vstandard_syntax_table, 0x80, MAX_CHAR, temp);
 }
 
+#ifdef HAVE_MPS
+static void
+protect_global_intervals (void)
+{
+  igc_root_create_exact_ptr (&gl_state.forward_i);
+  igc_root_create_exact_ptr (&gl_state.backward_i);
+  igc_root_create_exact_ptr (&find_start_buffer);
+}
+#endif
+
 void
 syms_of_syntax (void)
 {
@@ -3764,6 +3786,9 @@ syms_of_syntax (void)
   staticpro (&gl_state.global_code);
   staticpro (&gl_state.current_syntax_table);
   staticpro (&gl_state.old_prop);
+#ifdef HAVE_MPS
+  pdumper_do_now_and_after_load (protect_global_intervals);
+#endif
 
   DEFSYM (Qscan_error, "scan-error");
   Fput (Qscan_error, Qerror_conditions,

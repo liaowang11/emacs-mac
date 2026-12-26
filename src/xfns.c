@@ -37,6 +37,10 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "termhooks.h"
 #include "font.h"
 
+#ifdef HAVE_MPS
+# include "igc.h"
+#endif
+
 #ifdef HAVE_X_I18N
 #include "textconv.h"
 #endif
@@ -4257,12 +4261,14 @@ x_window (struct frame *f, long window_prompting)
   /* mappedWhenManaged to false tells to the paned window to not map/unmap
      the emacs screen when changing menubar.  This reduces flickering.  */
 
+  gc_handle frame = gc_handle_for_pvec (&f->header);
+
   ac = 0;
   XtSetArg (al[ac], XtNmappedWhenManaged, 0); ac++;
   XtSetArg (al[ac], XtNshowGrip, 0); ac++;
   XtSetArg (al[ac], XtNallowResize, 1); ac++;
   XtSetArg (al[ac], XtNresizeToPreferred, 1); ac++;
-  XtSetArg (al[ac], XtNemacsFrame, f); ac++;
+  XtSetArg (al[ac], XtNemacsFrame, frame); ac++;
   XtSetArg (al[ac], XtNvisual, FRAME_X_VISUAL (f)); ac++;
   XtSetArg (al[ac], XtNdepth, FRAME_DISPLAY_INFO (f)->n_planes); ac++;
   XtSetArg (al[ac], XtNcolormap, FRAME_X_COLORMAP (f)); ac++;
@@ -5077,6 +5083,9 @@ This function is an internal primitive--use `make-frame' instead.  */)
 
   f->output_method = output_x_window;
   f->output_data.x = xzalloc (sizeof *f->output_data.x);
+#ifdef HAVE_MPS
+  igc_root_create_exact_ptr (&f->output_data.x->font);
+#endif
   f->output_data.x->icon_bitmap = -1;
   FRAME_FONTSET (f) = -1;
   f->output_data.x->scroll_bar_foreground_pixel = -1;
@@ -8481,6 +8490,9 @@ x_create_tip_frame (struct x_display_info *dpyinfo, Lisp_Object parms)
      counts etc.  */
   f->output_method = output_x_window;
   f->output_data.x = xzalloc (sizeof *f->output_data.x);
+#ifdef HAVE_MPS
+  igc_root_create_exact_ptr (&f->output_data.x->font);
+#endif
   f->output_data.x->icon_bitmap = -1;
   FRAME_FONTSET (f) = -1;
   f->output_data.x->scroll_bar_foreground_pixel = -1;

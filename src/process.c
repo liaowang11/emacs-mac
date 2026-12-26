@@ -32,6 +32,10 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 
 #include "lisp.h"
 
+#ifdef HAVE_MPS
+# include "igc.h"
+#endif
+
 /* Only MS-DOS does not define `subprocesses'.  */
 #ifdef subprocesses
 
@@ -2651,7 +2655,7 @@ usage:  (make-pipe-process &rest ARGS)  */)
   eassert (p->decoding_carryover == 0);
   pset_encoding_buf (p, empty_unibyte_string);
 
-  specpdl_ptr = specpdl_ref_to_ptr (specpdl_count);
+  unbind_discard_to (specpdl_count);
 
   return proc;
 }
@@ -3370,7 +3374,7 @@ usage:  (make-serial-process &rest ARGS)  */)
 
   Fserial_process_configure (nargs, args);
 
-  specpdl_ptr = specpdl_ref_to_ptr (specpdl_count);
+  unbind_discard_to (specpdl_count);
 
   return proc;
 }
@@ -3715,7 +3719,7 @@ connect_network_socket (Lisp_Object proc, Lisp_Object addrinfos,
 #endif /* !WINDOWSNT */
 
       /* Discard the unwind protect closing S.  */
-      specpdl_ptr = specpdl_ref_to_ptr (count1);
+      unbind_discard_to (count1);
       emacs_close (s);
       s = -1;
       if (0 <= socket_to_use)
@@ -3808,7 +3812,7 @@ connect_network_socket (Lisp_Object proc, Lisp_Object addrinfos,
   p->outfd = outch;
 
   /* Discard the unwind protect for closing S, if any.  */
-  specpdl_ptr = specpdl_ref_to_ptr (count1);
+  unbind_discard_to (count1);
 
   if (p->is_server && p->socktype != SOCK_DGRAM)
     pset_status (p, Qlisten);
@@ -4407,7 +4411,7 @@ usage: (make-network-process &rest ARGS)  */)
   if (! postpone_connection)
     connect_network_socket (proc, addrinfos, use_external_socket_p);
 
-  specpdl_ptr = specpdl_ref_to_ptr (count);
+  unbind_discard_to (count);
   return proc;
 }
 
@@ -5231,7 +5235,7 @@ server_accept_connection (Lisp_Object server, int channel)
   eassert (p->pid == 0);
 
   /* Discard the unwind protect for closing S.  */
-  specpdl_ptr = specpdl_ref_to_ptr (count);
+  unbind_discard_to (count);
 
   p->open_fd[SUBPROCESS_STDIN] = s;
   p->infd  = s;
@@ -6391,7 +6395,7 @@ read_process_output (Lisp_Object proc, int channel)
   char *chars;
 
   USE_SAFE_ALLOCA;
-  chars = SAFE_ALLOCA (sizeof coding->carryover + readmax);
+  chars = SAFE_ALLOCA_NOPRO (sizeof coding->carryover + readmax);
 
   if (carryover)
     /* See the comment above.  */
@@ -7636,8 +7640,15 @@ process has been transmitted to the serial port.  */)
 
       eassert (0 <= new_outfd && new_outfd < FD_SETSIZE);
       if (!proc_encode_coding_system[new_outfd])
-	proc_encode_coding_system[new_outfd]
-	  = xmalloc (sizeof (struct coding_system));
+	{
+#ifdef HAVE_MPS
+	  proc_encode_coding_system[new_outfd]
+	    = igc_alloc_coding_system ();
+#else
+	  proc_encode_coding_system[new_outfd]
+	    = xmalloc (sizeof (struct coding_system));
+#endif
+	}
       if (old_outfd >= 0)
 	{
 	  eassert (old_outfd < FD_SETSIZE);
@@ -7821,7 +7832,7 @@ bool glib_installs_sigchld_handler;
    indirectly; if it does, that is a bug.  */
 
 static void
-handle_child_signal (int sig)
+handle_child_signal_2 (void)
 {
   Lisp_Object tail, proc;
   bool changed = false;
@@ -7899,6 +7910,17 @@ handle_child_signal (int sig)
     /* Wake up `wait_reading_process_output'.  */
     child_signal_notify ();
 
+}
+
+static void
+handle_child_signal (int sig)
+{
+#ifdef HAVE_MPS
+  set_pending_signal (PENDING_SIGCHLD);
+#else
+  handle_child_signal_2 ();
+#endif
+
   lib_child_handler (sig);
 #ifdef NS_IMPL_GNUSTEP
   /* NSTask in GNUstep sets its child handler each time it is called.
@@ -7906,6 +7928,14 @@ handle_child_signal (int sig)
   catch_child_signal ();
 #endif
 }
+
+#ifdef HAVE_MPS
+void
+process_pending_sigchld (void)
+{
+  handle_child_signal_2 ();
+}
+#endif
 
 static void
 deliver_child_signal (int sig)
@@ -8523,7 +8553,14 @@ setup_process_coding_systems (Lisp_Object process)
 
   eassert (0 <= inch && inch < FD_SETSIZE);
   if (!proc_decode_coding_system[inch])
-    proc_decode_coding_system[inch] = xmalloc (sizeof (struct coding_system));
+    {
+#ifdef HAVE_MPS
+      proc_decode_coding_system[inch] = igc_alloc_coding_system ();
+#else
+      proc_decode_coding_system[inch]
+	= xmalloc (sizeof (struct coding_system));
+#endif
+    }
   coding_system = p->decode_coding_system;
   if (EQ (p->filter, Qinternal_default_process_filter)
       && BUFFERP (p->buffer))
@@ -8535,7 +8572,14 @@ setup_process_coding_systems (Lisp_Object process)
 
   eassert (0 <= outch && outch < FD_SETSIZE);
   if (!proc_encode_coding_system[outch])
-    proc_encode_coding_system[outch] = xmalloc (sizeof (struct coding_system));
+    {
+#ifdef HAVE_MPS
+      proc_encode_coding_system[outch] = igc_alloc_coding_system ();
+#else
+      proc_encode_coding_system[outch]
+	= xmalloc (sizeof (struct coding_system));
+#endif
+    }
   setup_coding_system (p->encode_coding_system,
 		       proc_encode_coding_system[outch]);
 #endif
@@ -8935,6 +8979,12 @@ init_process_emacs (int sockfd)
 
 #endif	/* subprocesses */
   kbd_is_on_hold = 0;
+
+#ifdef HAVE_MPS
+  igc_root_create_exact (chan_process,
+			 chan_process + countof (chan_process),
+			 "chan_process[]");
+#endif
 }
 
 void

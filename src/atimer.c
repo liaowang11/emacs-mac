@@ -25,6 +25,10 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "atimer.h"
 #include <unistd.h>
 
+#ifdef HAVE_MPS
+# include "igc.h"
+#endif
+
 #ifdef HAVE_TIMERFD
 #include <errno.h>
 #include <sys/timerfd.h>
@@ -129,7 +133,13 @@ start_atimer (enum atimer_type type, struct timespec timestamp,
       memset (t, 0, sizeof *t);
     }
   else
-    t = xzalloc (sizeof *t);
+    {
+#ifdef HAVE_MPS
+      t = igc_xzalloc_ambig (sizeof *t, "atimer");
+#else
+      t = xzalloc (sizeof *t);
+#endif
+    }
 
   /* Fill the atimer structure.  */
   t->type = type;

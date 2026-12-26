@@ -45,6 +45,10 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "process.h"
 #include "menu.h"
 
+#ifdef HAVE_MPS
+# include "igc.h"
+#endif
+
 #ifdef HAVE_TEXT_CONVERSION
 #include "textconv.h"
 #endif /* HAVE_TEXT_CONVERSION */
@@ -104,6 +108,13 @@ int input_blocked_by_other_threads;
 /* True means an input interrupt or alarm signal has arrived.
    The maybe_quit function checks this.  */
 volatile bool pending_signals;
+
+#ifdef HAVE_MPS
+/* A set of pending signals.  The elements can be set with
+   set_pending_signal in a signal handler.  Later the set is checked and
+   reset in process_pending_signals.  */
+static volatile sig_atomic_t pending_signal_set[PENDING_SIGNAL_MAX + 1];
+#endif
 
 KBOARD *initial_kboard;
 KBOARD *current_kboard;
@@ -410,13 +421,22 @@ static void deliver_user_signal (int);
 static char *find_user_signal_name (int);
 static void store_user_signal_events (void);
 static bool is_ignored_event (union buffered_input_event *);
+#ifdef HAVE_MPS
+static void process_pending_signal_set (void);
+#endif
 
 /* Advance or retreat a buffered input event pointer.  */
 
-static union buffered_input_event *
+union buffered_input_event *
 next_kbd_event (union buffered_input_event *ptr)
 {
   return ptr == kbd_buffer + KBD_BUFFER_SIZE - 1 ? kbd_buffer : ptr + 1;
+}
+
+union buffered_input_event *
+prev_kbd_event (union buffered_input_event *ptr)
+{
+  return ptr == kbd_buffer ? kbd_buffer + KBD_BUFFER_SIZE - 1 : ptr - 1;
 }
 
 /* Like EVENT_START, but assume EVENT is an event.
@@ -4821,6 +4841,10 @@ timer_check_2 (Lisp_Object timers, Lisp_Object idle_timers)
   if (! (CONSP (timers) || CONSP (idle_timers)))
     return invalid_timespec ();
 
+#ifdef HAVE_MPS
+  igc_on_idle ();
+#endif
+
   struct timespec
     now = current_timespec (),
     idleness_now = (timespec_valid_p (timer_idleness_start_time)
@@ -9055,6 +9079,9 @@ process_pending_signals (void)
 #endif
   handle_async_input ();
   do_pending_atimers ();
+#ifdef HAVE_MPS
+  process_pending_signal_set ();
+#endif
 }
 
 /* Undo any number of BLOCK_INPUT calls down to level LEVEL,
@@ -9174,8 +9201,9 @@ add_user_signal (int sig, const char *name)
   sigaction (sig, &action, 0);
 }
 
+#if !defined HAVE_MPS || defined SIGUSR1 || defined SIGUSR2
 static void
-handle_user_signal (int sig)
+handle_user_signal_2 (int sig)
 {
   struct user_signal_info *p;
   const char *special_event_name = NULL;
@@ -9214,6 +9242,55 @@ handle_user_signal (int sig)
 	break;
       }
 }
+#endif	/* !defined HAVE_MPS || defined SIGUSR1 || defined SIGUSR2 */
+
+static void
+handle_user_signal (int sig)
+{
+#ifdef HAVE_MPS
+  switch (sig)
+    {
+#ifdef SIGUSR1
+    case SIGUSR1:
+      set_pending_signal (PENDING_SIGUSR1);
+      break;
+#endif
+#ifdef SIGUSR2
+    case SIGUSR2:
+      set_pending_signal (PENDING_SIGUSR2);
+      break;
+#endif
+    default:
+      emacs_abort ();
+    }
+#else
+  handle_user_signal_2 (sig);
+#endif	/* HAVE_MPS */
+}
+
+#ifdef HAVE_MPS
+#ifdef SIGUSR1
+void
+process_pending_sigusr1 (void)
+{
+  handle_user_signal_2 (SIGUSR1);
+}
+#else
+AVOID
+process_pending_sigusr1 (void) { emacs_abort (); }
+#endif	/* SIGUSR1 */
+
+#ifdef SIGUSR2
+void
+process_pending_sigusr2 (void)
+{
+  handle_user_signal_2 (SIGUSR2);
+}
+#else
+AVOID
+process_pending_sigusr2 (void) { emacs_abort (); }
+#endif	/* SIGUSR2 */
+#endif	/* HAVE_MPS */
 
 static void
 deliver_user_signal (int sig)
@@ -13224,7 +13301,7 @@ clear_waiting_for_input (void)
    Otherwise, tell maybe_quit to kill Emacs.  */
 
 static void
-handle_interrupt_signal (int sig)
+handle_interrupt_signal_2 (bool in_signal_handler)
 {
   /* See if we have an active terminal on our controlling tty.  */
   struct terminal *terminal = get_named_terminal (dev_tty);
@@ -13252,9 +13329,27 @@ handle_interrupt_signal (int sig)
          from the controlling tty.  */
       internal_last_event_frame = terminal->display_info.tty->top_frame;
 
-      handle_interrupt (1);
+      handle_interrupt (in_signal_handler);
     }
 }
+
+static void
+handle_interrupt_signal (int sig)
+{
+#ifdef HAVE_MPS
+  set_pending_signal (PENDING_SIGINT);
+#else
+  handle_interrupt_signal_2 (true);
+#endif
+}
+
+#ifdef HAVE_MPS
+void
+process_pending_sigint (void)
+{
+  handle_interrupt_signal_2 (false);
+}
+#endif
 
 static void
 deliver_interrupt_signal (int sig)
@@ -13845,7 +13940,11 @@ init_kboard (KBOARD *kb, Lisp_Object type)
 KBOARD *
 allocate_kboard (Lisp_Object type)
 {
+#ifdef HAVE_MPS
+  KBOARD *kb = igc_alloc_kboard ();
+#else
   KBOARD *kb = xmalloc (sizeof *kb);
+#endif
 
   init_kboard (kb, type);
   kb->next_kboard = all_kboards;
@@ -13861,7 +13960,11 @@ allocate_kboard (Lisp_Object type)
 static void
 wipe_kboard (KBOARD *kb)
 {
+#ifdef HAVE_MPS
+  igc_xfree (kb->kbd_macro_buffer);
+#else
   xfree (kb->kbd_macro_buffer);
+#endif
 }
 
 /* Free KB and memory referenced from it.  */
@@ -13904,7 +14007,11 @@ delete_kboard (KBOARD *kb)
     }
 
   wipe_kboard (kb);
+#ifdef HAVE_MPS
+  igc_xfree (kb);
+#else
   xfree (kb);
+#endif
 }
 
 void
@@ -14099,6 +14206,54 @@ is_ignored_event (union buffered_input_event *event)
 
   return !NILP (Fmemq (ignore_event, Vwhile_no_input_ignore_events));
 }
+
+#ifdef HAVE_MPS
+void
+set_pending_signal (enum pending_signal pending_signal)
+{
+  switch (pending_signal)
+    {
+    case PENDING_SIGCHLD:
+    case PENDING_SIGWINCH:
+    case PENDING_SIGINT:
+    case PENDING_SIGUSR1:
+    case PENDING_SIGUSR2:
+      pending_signals = true;
+      pending_signal_set[pending_signal] = true;
+      return;
+    }
+  emacs_abort ();
+}
+
+static void
+process_pending_signal_set (void)
+{
+  for (enum pending_signal s = 0; s <= PENDING_SIGNAL_MAX; ++s)
+    if (pending_signal_set[s])
+      {
+	pending_signal_set[s] = false;
+	switch (s)
+	  {
+	  case PENDING_SIGCHLD:
+	    process_pending_sigchld ();
+	    continue;
+	  case PENDING_SIGWINCH:
+	    process_pending_sigwinch ();
+	    continue;
+	  case PENDING_SIGINT:
+	    process_pending_sigint ();
+	    continue;
+	  case PENDING_SIGUSR1:
+	    process_pending_sigusr1 ();
+	    continue;
+	  case PENDING_SIGUSR2:
+	    process_pending_sigusr2 ();
+	    continue;
+	  }
+	emacs_abort ();
+      }
+}
+#endif	/* HAVE_MPS */
 
 static void syms_of_keyboard_for_pdumper (void);
 
@@ -15323,6 +15478,7 @@ keys_of_keyboard (void)
 			    "ignore");
 }
 
+#ifndef HAVE_MPS
 /* Mark the pointers in the kboard objects.
    Called by Fgarbage_collect.  */
 void
@@ -15376,3 +15532,4 @@ mark_kboards (void)
 	}
     }
 }
+#endif // not HAVE_MPS

@@ -23,6 +23,10 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "systime.h"
 #include "pdumper.h"
 
+#ifdef HAVE_MPS
+# include "igc.h"
+#endif
+
 /* Return A + B, but return the maximum fixnum if the result would overflow.
    Assume A and B are nonnegative and in fixnum range.  */
 
@@ -51,6 +55,7 @@ typedef struct {
   int next_free;		/* next free entry, -1 if all taken */
 } log_t;
 
+#ifndef HAVE_MPS
 static void
 mark_log (log_t *log)
 {
@@ -62,6 +67,7 @@ mark_log (log_t *log)
     if (log->counts[i] > 0)	/* Only mark valid keys.  */
       mark_objects (log->keys + i * depth, depth);
 }
+#endif // not HAVE_MPS
 
 static log_t *
 make_log (int size, int depth)
@@ -75,7 +81,12 @@ make_log (int size, int depth)
   int index_size = size * 2 + 1;
   log->index_size = index_size;
 
+#ifdef HAVE_MPS
+  log->trace
+    = igc_xzalloc_ambig (depth * sizeof *log->trace, __func__);
+#else
   log->trace = xnmalloc (depth, sizeof *log->trace);
+#endif
 
   log->index = xnmalloc (index_size, sizeof *log->index);
   for (int i = 0; i < index_size; i++)
@@ -88,10 +99,15 @@ make_log (int size, int depth)
   log->next_free = 0;
 
   log->hash = xnmalloc (size, sizeof *log->hash);
+#ifdef HAVE_MPS
+  log->keys
+    = igc_xzalloc_ambig (size * depth * sizeof *log->keys, __func__);
+#else
   size_t size_x_depth;
   if (ckd_mul (&size_x_depth, size, depth))
     memory_full_up ();
   log->keys = xcalloc (size_x_depth, sizeof *log->keys);
+#endif
   log->counts = xcalloc (size, sizeof *log->counts);
 
   return log;
@@ -100,11 +116,16 @@ make_log (int size, int depth)
 static void
 free_log (log_t *log)
 {
+#ifdef HAVE_MPS
+  igc_xfree (log->trace);
+  igc_xfree (log->keys);
+#else
   xfree (log->trace);
+  xfree (log->keys);
+#endif
   xfree (log->index);
   xfree (log->next);
   xfree (log->hash);
-  xfree (log->keys);
   xfree (log->counts);
   xfree (log);
 }
@@ -160,7 +181,14 @@ static bool
 trace_equal (Lisp_Object *bt1, Lisp_Object *bt2, int depth)
 {
   for (int i = 0; i < depth; i++)
-    if (!BASE_EQ (bt1[i], bt2[i]) && NILP (Ffunction_equal (bt1[i], bt2[i])))
+    if (!BASE_EQ (bt1[i], bt2[i])
+#ifdef HAVE_MPS
+       /* Avoid accessing protected memory at the cost of creating more
+	  entries.  Post-processing can aggregate the extra entries.  */
+#else
+	&& NILP (Ffunction_equal (bt1[i], bt2[i]))
+#endif
+       )
       return false;
   return true;
 }
@@ -172,9 +200,16 @@ trace_hash (Lisp_Object *trace, int depth)
   for (int i = 0; i < depth; i++)
     {
       Lisp_Object f = trace[i];
-      EMACS_UINT hash1
-	= (CLOSUREP (f) ? XHASH (AREF (f, CLOSURE_CODE)) : XHASH (f));
-      hash = sxhash_combine (hash, hash1);
+      EMACS_UINT hash1;
+#ifdef HAVE_MPS
+      /* log_t.trace and log_t.keys are ambiguous roots, so f is pinned
+	 as long as it is present in one of those two roots.  */
+      hash1 = (EMACS_UINT) XLI (f);
+#else
+      hash1 = (CLOSUREP (f) ? XHASH (AREF (f, CLOSURE_CODE)) : XHASH (f));
+#endif
+     hash = sxhash_combine (hash, hash1);
+
     }
   return hash;
 }
@@ -342,8 +377,8 @@ add_sample (struct profiler_log *plog, EMACS_INT count)
 
 #ifdef PROFILER_CPU_SUPPORT
 
-/* The sampling interval specified.  */
-static Lisp_Object profiler_cpu_interval = LISPSYM_INITIALLY (Qnil);
+/* The sampling interval specified.  [In nanoseconds]  */
+static EMACS_INT profiler_cpu_interval = 0;
 
 /* The profiler timer and whether it was properly initialized, if
    POSIX timers are available.  */
@@ -407,6 +442,10 @@ setup_cpu_timer (Lisp_Object sampling_interval)
   struct sigaction action;
   emacs_sigaction_init (&action, deliver_profiler_signal);
   sigaction (SIGPROF, &action, 0);
+
+#ifdef HAVE_MPS
+  igc_switch_specpdl_rank (true);
+#endif
 
 #ifdef HAVE_ITIMERSPEC
   if (! profiler_timer_ok)
@@ -477,7 +516,7 @@ See also `profiler-log-size' and `profiler-max-stack-depth'.  */)
     }
   else
     {
-      profiler_cpu_interval = sampling_interval;
+      profiler_cpu_interval = XFIXNUM (sampling_interval);
       profiler_cpu_running = status;
       if (! profiler_cpu_running)
 	error ("Unable to start profiler timer");
@@ -517,6 +556,11 @@ Return non-nil if the profiler was running.  */)
     }
 
   signal (SIGPROF, SIG_IGN);
+
+#ifdef HAVE_MPS
+  igc_switch_specpdl_rank (false);
+#endif
+
   profiler_cpu_running = NOT_RUNNING;
   return Qt;
 }
@@ -552,7 +596,7 @@ before returning.  */)
   Lisp_Object ret = export_log (&cpu);
 
   if (prof_cpu)
-    Fprofiler_cpu_start (profiler_cpu_interval);
+    Fprofiler_cpu_start (make_int (profiler_cpu_interval));
 
   return ret;
 }
@@ -693,6 +737,7 @@ the same lambda expression, or are really unrelated function.  */)
   return res ? Qt : Qnil;
 }
 
+#ifndef HAVE_MPS
 void
 mark_profiler (void)
 {
@@ -701,6 +746,7 @@ mark_profiler (void)
 #endif
   mark_log (memory.log);
 }
+#endif // not HAVE_MPS
 
 void
 syms_of_profiler (void)

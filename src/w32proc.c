@@ -62,6 +62,9 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "syssignal.h"
 #include "w32term.h"
 #include "coding.h"
+#ifdef HAVE_MPS
+# include "igc.h"
+#endif
 
 #define RVA_TO_PTR(var,section,filedata) \
   ((void *)((section)->PointerToRawData					\
@@ -486,6 +489,7 @@ timer_loop (LPVOID arg)
   CRITICAL_SECTION *crit = (which == ITIMER_REAL) ? &crit_real : &crit_prof;
   const DWORD max_sleep = MAX_SINGLE_SLEEP * 1000 / TIMER_TICKS_PER_SEC;
   HANDLE hth = (which == ITIMER_REAL) ? NULL : itimer->caller_thread;
+  DWORD retval = 0;
 
   while (1)
     {
@@ -499,7 +503,10 @@ timer_loop (LPVOID arg)
       reload = itimer->reload;
       LeaveCriticalSection (crit);
       if (itimer->terminate)
-	return 0;
+	{
+	  retval = 0;
+	  goto out;
+	}
 
       if (expire == 0)
 	{
@@ -517,7 +524,10 @@ timer_loop (LPVOID arg)
       while (sleep_time > max_sleep)
 	{
 	  if (itimer->terminate)
-	    return 0;
+	    {
+	      retval = 0;
+	      goto out;
+	    }
 	  Sleep (max_sleep);
 	  EnterCriticalSection (crit);
 	  expire = itimer->expire;
@@ -526,7 +536,10 @@ timer_loop (LPVOID arg)
 	    (expire > (now = w32_get_timer_time (hth))) ? expire - now : 0;
 	}
       if (itimer->terminate)
-	return 0;
+	{
+	  retval = 0;
+	  goto out;
+	}
       if (sleep_time > 0)
 	{
 	  Sleep (sleep_time * 1000 / TIMER_TICKS_PER_SEC);
@@ -564,8 +577,19 @@ timer_loop (LPVOID arg)
 	  DWORD result = SuspendThread (th);
 
 	  if (result == (DWORD)-1)
-	    return 2;
+	    {
+	      retval = 2;
+	      goto out;
+	    }
 
+	  /* SuspendThread is asynchronous: it doesn't wait for the
+	     target thread to be suspended before returning.
+	     GetThreadContext makes it synchronous, because the system
+	     must actually suspend the thread to fetch its context.  */
+	  CONTEXT dummy;
+	  memset (&dummy, 0, sizeof dummy);
+	  dummy.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+	  GetThreadContext (th, &dummy);
 	  handler (sig);
 	  ResumeThread (th);
 	}
@@ -600,7 +624,10 @@ timer_loop (LPVOID arg)
       itimer->expire = expire;
       LeaveCriticalSection (crit);
     }
-  return 0;
+
+ out:
+
+  return retval;
 }
 
 static int
