@@ -73,6 +73,20 @@ These are easy to break when merging master:
 
 macOS checks a dynamic library the first time it is loaded, often with a network request.  This took 0.45 s per =.eln= file on average, and up to 3.5 s.  So the asynchronous compilation process opens each file once (~comp--compile-ctxt-to-file0~); the result is kept, also when the file is renamed.  Otherwise Emacs freezes again and again while it compiles packages after an update.
 
+* The MPS-based garbage collector (igc)
+
+The ~emacs-mac-32-igc~ branch merges GNU's ~feature/igc3~ and makes the Mac port work with ~--with-mps=yes~.  Without that option, Emacs uses the old collector.  ~(featurep 'mps)~ tells which one runs, and =README-IGC= is the upstream introduction.
+
+MPS moves objects, and sees only the memory it knows.  In the Mac port that needs the following.  Without either of the first two, =test/manual/mac-gui-stress= crashes within seconds.
+
+- The GUI thread is registered with MPS (~mac_register_gui_thread~), because it reads Lisp objects and holds references to them on its stack.  Other threads, such as those of GCD, must not touch Lisp objects.  This is why drawing does not use GCD with MPS.
+- A Cocoa object that stores a pointer to a Lisp object also holds an ~EmacsGCRoot~ for it.  The one in ~EmacsFrameController~ keeps the frame in place for all other code that stores frame pointers.
+- A block that brings back a Lisp object writes it through a pointer to a variable of the caller.  ARC moves ~__block~ variables into the malloc heap, where MPS does not look.
+- ~mac_within_lisp_deferred~ makes its block a root, because the caller's variables are gone when it is called.
+- ~one_mac_display_info~ is a root.
+- The list of roots has a lock, because the GUI thread creates and destroys roots while a Lisp thread may be running.
+- ~mps_clock~ does not use ~clock~ on macOS, where that is slow and made pauses several times longer.
+
 * Differences from NS port
 
 From Dec, 2019 post to emacs-devel by Yamamoto-san:
