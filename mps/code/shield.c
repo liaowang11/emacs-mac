@@ -601,6 +601,25 @@ void (ShieldEnter)(Arena arena)
 }
 
 
+/* ShieldPostmortem -- let the mutator run after a fatal error */
+
+void ShieldPostmortem(Arena arena)
+{
+  Shield shield = ArenaShield(arena);
+
+  if (shield->suspended) {
+    ThreadRingResume(ArenaThreadRing(arena), ArenaDeadRing(arena));
+    shield->suspended = FALSE;
+  }
+  shield->inside = FALSE;
+  shield->holds = 0;
+  shield->depth = 0;
+  shield->unsynced = 0;
+  shield->limit = 0;
+  shield->next = 0;
+}
+
+
 /* shieldDebugCheck -- expensive consistency check
  *
  * While developing the shield it is very easy to make a consistency

@@ -35,6 +35,9 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include <pathmax.h>
 
 #include "lisp.h"
+#ifdef HAVE_MPS
+#include "igc.h"
+#endif
 #include "sysselect.h"
 #include "blockinput.h"
 
@@ -1809,6 +1812,9 @@ deliver_thread_signal (int sig, signal_handler_t handler)
     {
       thread_backtrace_npointers
 	= backtrace (thread_backtrace_buffer, BACKTRACE_LIMIT_MAX);
+#ifdef HAVE_MPS
+      igc_on_thread_crash ();
+#endif
       sigaction (sig, &process_fatal_action, 0);
       pthread_kill (main_thread_id, sig);
 

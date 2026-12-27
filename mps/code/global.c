@@ -345,6 +345,7 @@ Res GlobalsInit(Globals arenaGlobals)
   HistoryInit(ArenaHistory(arena));
 
   arena->emergency = FALSE;
+  arena->dead = FALSE;
   arena->sharedRunning = FALSE;
   arena->sharedDone = TRUE;
   arena->sharedHide = FALSE;
@@ -559,9 +560,10 @@ void ArenaEnter(Arena arena)
 
 /*  The recursive argument specifies whether to claim the lock
     recursively or not. */
-void ArenaEnterLock(Arena arena, Bool recursive)
+static Bool arenaTryEnter(Arena arena, Bool recursive)
 {
   Lock lock;
+  Bool dead = arena->dead;
 
   /* This check is safe to do outside the lock.  Unless the client
      is also calling ArenaDestroy, but that's a protocol violation by
@@ -579,12 +581,30 @@ void ArenaEnterLock(Arena arena, Bool recursive)
   } else {
     LockClaim(lock);
   }
+  if (arena->dead && !dead) {
+    /* Another thread failed, and called ArenaPostmortem, while this one was
+       waiting. */
+    if(recursive)
+      LockReleaseRecursive(lock);
+    else
+      LockRelease(lock);
+    return FALSE;
+  }
   AVERT(Arena, arena); /* can't AVERT it until we've got the lock */
   if(recursive) {
     /* already in shield */
   } else {
     ShieldEnter(arena);
   }
+  return TRUE;
+}
+
+void ArenaEnterLock(Arena arena, Bool recursive)
+{
+  if (!arenaTryEnter(arena, recursive))
+    /* Wait for the signal that the client uses to terminate. */
+    for (;;)
+      LockSleep();
 }
 
 /* Same as ArenaEnter, but for the few functions that need to be
@@ -656,7 +676,10 @@ Bool ArenaAccess(Addr addr, AccessSet mode, MutatorContext context)
     Arena arena = GlobalsArena(arenaGlobals);
     Root root;
 
-    ArenaEnter(arena);     /* <design/arena#.lock.arena> */
+    if (!arenaTryEnter(arena, FALSE)) { /* <design/arena#.lock.arena> */
+      arenaReleaseRingLock();
+      return TRUE; /* There is no protection any more. */
+    }
     EVENT3(ArenaAccessBegin, arena, addr, mode);
 
     /* @@@@ The code below assumes that Roots and Segs are disjoint. */

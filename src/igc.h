@@ -128,6 +128,7 @@ int igc_valid_lisp_object_p (Lisp_Object obj);
 size_t igc_hash (Lisp_Object key);
 specpdl_ref igc_park_arena (void);
 void igc_postmortem (void);
+void igc_on_thread_crash (void);
 union specbinding *igc_xpalloc_specpdl (union specbinding *pdlvec,
 					ptrdiff_t *pdlvecsize,
 					ptrdiff_t nitems_incr_min,

@@ -87,6 +87,14 @@ extern void LockRelease(Lock lock);
 extern void LockYield(Lock lock);
 
 
+/*  LockSleep
+ *
+ *  Wait until a signal arrives, or for some time.
+ */
+
+extern void LockSleep(void);
+
+
 /*  LockCheck -- Validation */
 
 extern Bool LockCheck(Lock lock);

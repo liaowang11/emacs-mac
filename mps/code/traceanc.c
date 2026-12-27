@@ -599,10 +599,9 @@ void ArenaPostmortem(Globals globals)
 {
   Arena arena = GlobalsArena(globals);
 
-  /* Ensure lock is released. */
-  while (LockIsHeld(globals->lock)) {
-    LockReleaseRecursive(globals->lock);
-  }
+  /* Threads that are waiting for the lock must not do anything after they
+   * get it. */
+  arena->dead = TRUE;
 
   /* Remove the arena from the global arena ring so that it no longer
    * handles protection faults. (Don't call arenaDenounce because that
@@ -615,6 +614,14 @@ void ArenaPostmortem(Globals globals)
 
   /* Remove all protection from mapped pages. */
   arenaExpose(arena);
+
+  /* Let the threads run, and let them call the MPS. */
+  ShieldPostmortem(arena);
+
+  /* Ensure lock is released. */
+  while (LockIsHeld(globals->lock)) {
+    LockReleaseRecursive(globals->lock);
+  }
 }
 
 

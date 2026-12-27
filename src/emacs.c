@@ -457,6 +457,25 @@ terminate_due_to_signal (int sig, int backtrace_limit)
 	  mac_prepare_for_fatal_error ();
 #endif
 
+#if defined HAVE_MPS && defined DARWIN_OS
+	  /* If the collector failed, the heap may be inconsistent, so
+	     there may be a second error in what follows.  That must end
+	     the process.  When the signal is blocked, as it is in a
+	     handler, the thread would run into the same error again and
+	     again, because MPS handles Mach exceptions.  */
+	  {
+	    static int const sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGTRAP };
+	    sigset_t errors;
+	    sigemptyset (&errors);
+	    for (int i = 0; i < countof (sigs); i++)
+	      {
+		signal (sigs[i], SIG_DFL);
+		sigaddset (&errors, sigs[i]);
+	      }
+	    pthread_sigmask (SIG_UNBLOCK, &errors, 0);
+	  }
+#endif
+
           totally_unblock_input ();
           if (sig == SIGTERM || sig == SIGHUP || sig == SIGINT)
 	    {

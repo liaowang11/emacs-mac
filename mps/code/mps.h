@@ -481,6 +481,7 @@ extern mps_bool_t mps_arena_busy(mps_arena_t);
 extern void mps_shared_enable(void);
 extern mps_res_t mps_arena_shared_start(mps_arena_t);
 extern size_t mps_ss_alias(mps_ss_t);
+extern mps_bool_t mps_shared_is_current(mps_arena_t);
 extern size_t mps_shared_stats(double *, size_t);
 extern mps_bool_t mps_arena_has_addr(mps_arena_t, mps_addr_t);
 extern mps_bool_t mps_addr_pool(mps_pool_t *, mps_arena_t, mps_addr_t);

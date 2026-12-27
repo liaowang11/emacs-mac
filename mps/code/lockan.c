@@ -65,6 +65,12 @@ void (LockRelease)(Lock lock)
   lock->claims = 0;
 }
 
+/* LockSleep -- wait for some time */
+
+void LockSleep(void)
+{
+}
+
 void (LockClaimRecursive)(Lock lock)
 {
   AVERT(Lock, lock);

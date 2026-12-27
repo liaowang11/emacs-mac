@@ -60,6 +60,7 @@ SharedStatsStruct SharedStats;
 extern int pthread_setname_np(const char *);
 
 static semaphore_t sharedSemaphore;
+static pthread_t sharedPthread;
 
 /* How much the mutator may allocate before it has to help. */
 #define SharedSLACK (64.0 * 1024 * 1024)
@@ -192,8 +193,17 @@ Res SharedStart(Arena arena)
       != KERN_SUCCESS)
     return ResRESOURCE;
 
-  /* The client's signal handlers must not run in this thread. */
+  /* The client's signal handlers must not run in this thread.  But if
+     signals that tell about an error in this thread were blocked, it
+     would hang. */
   (void)sigfillset(&all);
+  (void)sigdelset(&all, SIGABRT);
+  (void)sigdelset(&all, SIGBUS);
+  (void)sigdelset(&all, SIGFPE);
+  (void)sigdelset(&all, SIGILL);
+  (void)sigdelset(&all, SIGSEGV);
+  (void)sigdelset(&all, SIGSYS);
+  (void)sigdelset(&all, SIGTRAP);
   (void)pthread_sigmask(SIG_SETMASK, &all, &old);
   (void)pthread_attr_init(&attr);
   (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -203,10 +213,19 @@ Res SharedStart(Arena arena)
   (void)pthread_sigmask(SIG_SETMASK, &old, NULL);
   if (e != 0)
     return ResRESOURCE;
+  sharedPthread = thread;
 
   arena->sharedDone = TRUE;
   arena->sharedRunning = TRUE;
   return ResOK;
+}
+
+
+/* SharedIsCurrent -- is this the thread? */
+
+Bool SharedIsCurrent(Arena arena)
+{
+  return arena->sharedRunning && pthread_equal(pthread_self(), sharedPthread);
 }
 
 
@@ -275,6 +294,12 @@ Res SharedStart(Arena arena)
 {
   UNUSED(arena);
   return ResUNIMPL;
+}
+
+Bool SharedIsCurrent(Arena arena)
+{
+  UNUSED(arena);
+  return FALSE;
 }
 
 Bool SharedPoll(Arena arena, Clock start)

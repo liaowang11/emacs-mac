@@ -411,6 +411,7 @@ extern SharedStatsStruct SharedStats;
     if (_t > SharedStats.name##Max) SharedStats.name##Max = _t; \
   END
 extern Res SharedStart(Arena arena);
+extern Bool SharedIsCurrent(Arena arena);
 extern Bool SharedPoll(Arena arena, Clock start);
 extern Bool SharedTraceStarted(Arena arena);
 extern void SharedTraceFinished(Arena arena);
@@ -937,6 +938,7 @@ extern void (ShieldCover)(Arena arena, Seg seg);
 extern void (ShieldHold)(Arena arena);
 extern void (ShieldRelease)(Arena arena);
 extern void (ShieldFlush)(Arena arena);
+extern void ShieldPostmortem(Arena arena);
 
 #if defined(SHIELD)
 /* Nothing to do: functions declared in all shield configurations. */

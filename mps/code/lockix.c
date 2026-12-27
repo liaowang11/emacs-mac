@@ -40,6 +40,7 @@
 
 #include <pthread.h> /* see .feature.li in config.h */
 #include <sched.h>
+#include <unistd.h>
 #include <semaphore.h>
 #include <errno.h>
 
@@ -163,6 +164,14 @@ void LockYield(Lock lock)
   AVERT(Lock, lock);
   while (lock->waiting > 0)
     (void)sched_yield();
+}
+
+
+/* LockSleep -- wait for a signal */
+
+void LockSleep(void)
+{
+  (void)pause();
 }
 
 

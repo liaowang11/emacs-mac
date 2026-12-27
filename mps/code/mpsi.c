@@ -429,6 +429,17 @@ mps_res_t mps_arena_shared_start(mps_arena_t arena)
 }
 
 
+/* mps_shared_is_current -- is this the collector's thread?
+ *
+ * For signal handlers, so it doesn't take the lock.
+ */
+
+mps_bool_t mps_shared_is_current(mps_arena_t arena)
+{
+  return SharedIsCurrent(arena);
+}
+
+
 /* mps_shared_stats -- numbers for tuning, times in seconds */
 
 size_t mps_shared_stats(double *v, size_t n)

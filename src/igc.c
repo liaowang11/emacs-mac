@@ -293,6 +293,7 @@ enum igc_state
 
 static enum igc_state igc_state = IGC_STATE_INITIAL;
 static void set_state (enum igc_state state);
+static bool in_collector_thread (void);
 
 /* Convert an mps result code into a result string.  This shouldn't
    allocate memory because it's called when a fatal memory management
@@ -346,6 +347,9 @@ igc_assert_fail (const char *file, unsigned line, const char *msg)
 {
   fprintf (stderr, "\r\n%s:%u: Emacs fatal error: assertion failed: %s\r\n",
 	   file, line, msg);
+  /* Let the main thread do the rest, see igc_on_thread_crash.  */
+  if (in_collector_thread ())
+    pthread_kill (pthread_self (), SIGABRT);
   set_state (IGC_STATE_DEAD);
 }
 
@@ -5930,6 +5934,13 @@ read_arena_size (size_t *size)
    Lisp runs, see mps/code/shared.c.  EMACS_IGC_THREAD=0 prevents it.  */
 
 static bool
+in_collector_thread (void)
+{
+  return (global_igc && global_igc->arena
+	  && mps_shared_is_current (global_igc->arena));
+}
+
+static bool
 use_collector_thread (void)
 {
   const char *env = getenv ("EMACS_IGC_THREAD");
@@ -6155,6 +6166,20 @@ igc_postmortem (void)
 {
   if (global_igc && global_igc->arena)
     mps_arena_postmortem (global_igc->arena);
+}
+
+/* Called in a signal handler when a thread other than the main one
+   crashed.  If it is the collector's thread, it holds a lock that the main
+   thread needs for auto-saving, and memory may be protected.  */
+
+void
+igc_on_thread_crash (void)
+{
+  if (igc_state != IGC_STATE_DEAD && in_collector_thread ())
+    {
+      igc_state = IGC_STATE_DEAD;
+      igc_postmortem ();
+    }
 }
 
 

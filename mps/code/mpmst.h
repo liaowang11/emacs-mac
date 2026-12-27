@@ -812,6 +812,7 @@ typedef struct mps_arena_s {
   ShieldStruct shieldStruct;
 
   /* fields for collecting while the mutator runs <code/shared.c> */
+  Bool dead;                    /* has ArenaPostmortem been called? */
   Bool sharedRunning;           /* is there a collector thread? */
   Bool sharedDone;              /* nothing left for that thread? */
   Bool sharedHide;              /* hide the second mapping, if idle? */

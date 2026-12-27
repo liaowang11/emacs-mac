@@ -107,6 +107,13 @@ void (LockRelease)(Lock lock)
   LeaveCriticalSection(&lock->cs);
 }
 
+/* LockSleep -- wait for some time */
+
+void LockSleep(void)
+{
+  Sleep(1000);
+}
+
 void (LockClaimRecursive)(Lock lock)
 {
   AVERT(Lock, lock);
