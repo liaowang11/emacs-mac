@@ -20943,15 +20943,21 @@ redisplay_window (Lisp_Object window, bool just_this_one_p)
 
       /* If we need to move point for either of the above reasons,
 	 now actually do it.  */
+      struct glyph_row *row = NULL;
       if (new_vpos >= 0)
 	{
-	  struct glyph_row *row;
-
 	  row = MATRIX_FIRST_TEXT_ROW (w->desired_matrix);
 	  while (MATRIX_ROW_BOTTOM_Y (row) < new_vpos
 		 && !row->ends_at_zv_p)
 	    ++row;
 
+	  /* There is no text to move to if, for example, a tab line leaves
+	     no room for it.  The row has no valid position then.  */
+	  if (!row->enabled_p || MATRIX_ROW_START_CHARPOS (row) < BEGV)
+	    row = NULL;
+	}
+      if (row)
+	{
 	  TEMP_SET_PT_BOTH (MATRIX_ROW_START_CHARPOS (row),
 			    MATRIX_ROW_START_BYTEPOS (row));
 
