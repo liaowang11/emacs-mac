@@ -9665,7 +9665,7 @@ mac_get_default_scroll_bar_height (struct frame *f)
 			       Tool-bars
  ************************************************************************/
 
-#define TOOLBAR_IDENTIFIER_FORMAT (@"org.gnu.Emacs.%p.toolbar")
+#define TOOLBAR_IDENTIFIER_FORMAT (@"org.gnu.Emacs.%lu.toolbar")
 
 /* In identifiers such as function/variable names, Emacs tool bar is
    referred to as `tool_bar', and Carbon HIToolbar as `toolbar'.  */
@@ -9766,8 +9766,13 @@ mac_get_default_scroll_bar_height (struct frame *f)
 
 - (void)setupToolBarWithVisibility:(BOOL)visible
 {
+  /* AppKit inserts an item into all toolbars that have the same
+     identifier, and fails if they differ.  The toolbar of a deleted frame
+     may still exist, so the address of the frame controller, which may be
+     in use again, is not good enough.  */
+  static unsigned long toolbarCount;
   NSToolbarIdentifier identifier =
-    [NSString stringWithFormat:TOOLBAR_IDENTIFIER_FORMAT, self];
+    [NSString stringWithFormat:TOOLBAR_IDENTIFIER_FORMAT, ++toolbarCount];
   NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:identifier];
   NSButton *button;
 
