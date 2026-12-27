@@ -1837,10 +1837,11 @@ handle_fatal_signal (int sig)
     return;
 #endif
 #ifdef THREADS_ENABLED
-  /* This always runs in the main thread.  Another thread may have been
-     the current one, or none if that thread has just ended, and the code
-     that saves the user's work needs a current thread.  */
-  current_thread = &main_thread.s;
+  /* There is no current thread if a thread has just ended, but the code
+     that saves the user's work needs one.  This always runs in the main
+     thread.  */
+  if (!current_thread)
+    current_thread = &main_thread.s;
 #endif
   terminate_due_to_signal (sig, 40);
 }
