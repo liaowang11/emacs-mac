@@ -124,18 +124,23 @@ typedef struct
   struct json_configuration conf;
 } json_out_t;
 
-/* Set of symbols.  */
+/* Set of symbols.  Most objects have few keys, so begin with a table on
+   the stack.  That saves an allocation, and with MPS also a root, for
+   each object.  */
+enum { SYMSET_SMALL_BITS = 4 };
 typedef struct
 {
   ptrdiff_t count;		/* symbols in table */
   int bits;			/* log2(table size) */
-  struct symset_tbl *table;	/* heap-allocated table */
+  Lisp_Object *entries;		/* small, or the entries of table */
+  struct symset_tbl *table;	/* heap-allocated table, or NULL */
+  Lisp_Object small[1 << SYMSET_SMALL_BITS];
 } symset_t;
 
 struct symset_tbl
 {
-  /* Table used by the containing object if any, so that we can free all
-     tables if an error occurs.  */
+  /* Next heap-allocated table used by a containing object if any, so
+     that we can free all tables if an error occurs.  */
   struct symset_tbl *up;
   /* Table of symbols (2**bits elements), Qunbound where unused.  */
   Lisp_Object entries[];
@@ -167,20 +172,24 @@ make_symset_table (int bits, struct symset_tbl *up)
   return st;
 }
 
-/* Create a new symset to use for a new object.  */
-static symset_t
-push_symset (json_out_t *jo)
+/* Initialize SS to use for a new object.  */
+static void
+init_symset (symset_t *ss)
 {
-  int bits = 4;
-  struct symset_tbl *tbl = make_symset_table (bits, jo->ss_table);
-  jo->ss_table = tbl;
-  return (symset_t){ .count = 0, .bits = bits, .table = tbl };
+  ss->count = 0;
+  ss->bits = SYMSET_SMALL_BITS;
+  ss->entries = ss->small;
+  ss->table = NULL;
+  for (ptrdiff_t i = 0; i < countof (ss->small); i++)
+    ss->small[i] = Qunbound;
 }
 
-/* Destroy the current symset.  */
+/* Free the table of SS, if there is one.  */
 static void
-pop_symset (json_out_t *jo, symset_t *ss)
+free_symset (json_out_t *jo, symset_t *ss)
 {
+  if (!ss->table)
+    return;
   jo->ss_table = ss->table->up;
 #ifdef HAVE_MPS
   igc_xfree (ss->table);
@@ -219,20 +228,17 @@ symset_hash (Lisp_Object sym, int bits)
 
 /* Enlarge the table used by a symset.  */
 static NO_INLINE void
-symset_expand (symset_t *ss)
+symset_expand (json_out_t *jo, symset_t *ss)
 {
-  struct symset_tbl *old_table = ss->table;
-  int oldbits = ss->bits;
-  ptrdiff_t oldsize = symset_size (oldbits);
-  int bits = oldbits + 1;
-  ss->bits = bits;
-  ss->table = make_symset_table (bits, old_table->up);
+  ptrdiff_t oldsize = symset_size (ss->bits);
+  int bits = ss->bits + 1;
+  struct symset_tbl *tbl
+    = make_symset_table (bits, ss->table ? ss->table->up : jo->ss_table);
   /* Move all entries from the old table to the new one.  */
   ptrdiff_t mask = symset_size (bits) - 1;
-  struct symset_tbl *tbl = ss->table;
   for (ptrdiff_t i = 0; i < oldsize; i++)
     {
-      Lisp_Object sym = old_table->entries[i];
+      Lisp_Object sym = ss->entries[i];
       if (!BASE_EQ (sym, Qunbound))
 	{
 	  ptrdiff_t j = symset_hash (sym, bits);
@@ -241,11 +247,11 @@ symset_expand (symset_t *ss)
 	  tbl->entries[j] = sym;
 	}
     }
-#ifdef HAVE_MPS
-  igc_xfree (old_table);
-#else
-  xfree (old_table);
-#endif
+  free_symset (jo, ss);
+  jo->ss_table = tbl;
+  ss->bits = bits;
+  ss->table = tbl;
+  ss->entries = tbl->entries;
 }
 
 /* If sym is in ss, return false; otherwise add it and return true.
@@ -255,22 +261,18 @@ symset_add (json_out_t *jo, symset_t *ss, Lisp_Object sym)
 {
   /* Make sure we don't fill more than half of the table.  */
   if (ss->count >= (symset_size (ss->bits) >> 1))
-    {
-      symset_expand (ss);
-      jo->ss_table = ss->table;
-    }
+    symset_expand (jo, ss);
 
-  struct symset_tbl *tbl = ss->table;
   ptrdiff_t mask = symset_size (ss->bits) - 1;
   for (ptrdiff_t i = symset_hash (sym, ss->bits); ; i = (i + 1) & mask)
     {
-      Lisp_Object s = tbl->entries[i];
+      Lisp_Object s = ss->entries[i];
       if (BASE_EQ (s, sym))
 	return false;		/* Previous occurrence found.  */
       if (BASE_EQ (s, Qunbound))
 	{
 	  /* Not in set, add it.  */
-	  tbl->entries[i] = sym;
+	  ss->entries[i] = sym;
 	  ss->count++;
 	  return true;
 	}
@@ -454,7 +456,8 @@ static void
 json_out_object_cons (json_out_t *jo, Lisp_Object obj)
 {
   json_out_nest (jo);
-  symset_t ss = push_symset (jo);
+  symset_t ss;
+  init_symset (&ss);
   json_out_byte (jo, '{');
   bool is_alist = CONSP (XCAR (obj));
   bool first = true;
@@ -497,7 +500,7 @@ json_out_object_cons (json_out_t *jo, Lisp_Object obj)
     }
   CHECK_LIST_END (tail, obj);
   json_out_byte (jo, '}');
-  pop_symset (jo, &ss);
+  free_symset (jo, &ss);
   json_out_unnest (jo);
 }
 

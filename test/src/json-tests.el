@@ -196,6 +196,27 @@
     (should (equal (json-parse-string input :object-type 'plist)
                    '(:abc [1 2 t]  :def :null :abc [9 :false])))))
 
+(ert-deftest json-serialize/object-many-keys ()
+  "Objects with few and with many keys, nested, with duplicate keys."
+  (let ((expand (lambda (n value)
+                  (let (alist)
+                    (dotimes (i n)
+                      (push (cons (intern (format "k%d" i)) value) alist)
+                      (push (cons (intern (format "k%d" (/ i 2))) t) alist))
+                    (nreverse alist)))))
+    (dolist (n '(1 7 8 9 16 17 100))
+      (let* ((inner (funcall expand n 1))
+             (outer (funcall expand n inner))
+             (parsed (json-parse-string (json-serialize outer)
+                                        :object-type 'alist)))
+        (should (= (length parsed) n))
+        (should (equal (mapcar #'car parsed)
+                       (seq-uniq (mapcar #'car outer))))
+        ;; An error in the middle frees all tables.
+        (should-error (json-serialize
+                       (append outer (list (cons 'bad (make-marker)))))
+                      :type 'wrong-type-argument)))))
+
 (ert-deftest json-parse-string/object-unicode-keys ()
   (let ((input "{\"é\":1,\"☃\":2,\"𐌐\":3}"))
     (let ((actual (json-parse-string input)))
