@@ -420,6 +420,44 @@
 Quit
 exited abnormally with code 255$"))))))
 
+;; Run in a child process that collects nearly all the time.  A new
+;; thread uses Lisp objects, whose memory may be protected, before it runs
+;; its function.
+(defun igc-tests--thread-start-child ()
+  (let ((end (+ (float-time) 5)) (n 0)
+        (buffers (mapcar (lambda (i)
+                           (with-current-buffer
+                               (get-buffer-create (format "b%d" i))
+                             (setq-local fill-column i case-fold-search nil)
+                             (current-buffer)))
+                         (number-sequence 1 40))))
+    (while (< (float-time) end)
+      (let (threads)
+        (dotimes (_ 4)
+          (with-current-buffer (seq-random-elt buffers)
+            (push (make-thread (lambda ()
+                                 (dotimes (_ 3)
+                                   (make-list 500 nil)
+                                   (thread-yield))
+                                 (incf n)))
+                  threads)))
+        (dotimes (_ 5)
+          (make-vector 3000 (make-string 50 ?a)))
+        (mapc #'thread-join threads)))
+    (message "threads: %d" n)
+    (kill-emacs (if (> n 0) 0 1))))
+
+(ert-deftest igc-tests-thread-start ()
+  "Test that new threads can cope with memory that MPS has protected."
+  :tags '(:igc)
+  (let* ((process-environment (cons "EMACS_IGC_GENS=1000 0.5"
+                                    process-environment))
+         (emacs1 (igc-tests--make-process 'igc-tests--thread-start-child
+                                          nil)))
+    (while (accept-process-output emacs1))
+    (should (eq (process-status emacs1) 'exit))
+    (should (= (process-exit-status emacs1) 0))))
+
 (ert-deftest igc-tests-thread-root-cleanup ()
   "Test that certain roots are destroyed when threads exists."
   :tags '(:igc)

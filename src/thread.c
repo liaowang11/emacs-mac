@@ -850,7 +850,16 @@ run_thread (void *state)
 #endif /* defined HAVE_ANDROID && !defined ANDROID_STUBIFY */
 #endif /* THREADS_ENABLED */
 
-  self->m_stack_bottom = self->stack_top = &stack_pos.c;
+#ifdef HAVE_MPS
+  /* Do this before anything that reads or writes a Lisp object, SELF
+     included.  MPS may have protected its memory, and may not know how
+     to handle that in a thread that isn't registered: on macOS it
+     handles memory exceptions for each thread separately.  */
+  igc_thread_add (self, &stack_pos.c);
+#else
+  self->m_stack_bottom = &stack_pos.c;
+#endif
+  self->stack_top = &stack_pos.c;
   self->thread_id = sys_thread_self ();
 
   if (self->thread_name)
@@ -862,7 +871,6 @@ run_thread (void *state)
      This is important since handlerlist->nextfree holds the freelist
      which would otherwise leak every time we unwind back to top-level.   */
 #ifdef HAVE_MPS
-  self->gc_info = igc_thread_add (self);
   handlerlist_sentinel = igc_make_handler ();
 #else
   handlerlist_sentinel = xzalloc (sizeof (struct handler));
@@ -904,9 +912,6 @@ run_thread (void *state)
   xfree (self->thread_name);
 
   wake_up_main_thread ();
-#ifdef HAVE_MPS
-  igc_thread_remove (&self->gc_info);
-#endif
 
   current_thread = NULL;
   sys_cond_broadcast (self->thread_condvar);
@@ -930,6 +935,11 @@ run_thread (void *state)
   for (iter = &all_threads; *iter != self; iter = &(*iter)->next_thread)
     ;
   *iter = (*iter)->next_thread;
+
+#ifdef HAVE_MPS
+  /* Don't use Lisp objects after this; see above.  SELF may be freed.  */
+  igc_thread_remove (&self->gc_info);
+#endif
 
   release_global_lock ();
 

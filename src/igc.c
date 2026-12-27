@@ -1201,14 +1201,19 @@ static struct igc_thread_list *
 register_thread (struct igc *gc, mps_thr_t thr, struct thread_state *ts)
 {
   struct igc_thread t = { .gc = gc, .thr = thr, .ts = ts };
-  return igc_thread_list_push (&gc->threads, &t);
+  lock_roots ();
+  struct igc_thread_list *entry = igc_thread_list_push (&gc->threads, &t);
+  unlock_roots ();
+  return entry;
 }
 
 static mps_thr_t
 deregister_thread (struct igc_thread_list *t)
 {
   struct igc_thread thread;
+  lock_roots ();
   igc_thread_list_remove (&thread, &t->d.gc->threads, t);
+  unlock_roots ();
   xfree (t);
   return thread.thr;
 }
@@ -3916,25 +3921,33 @@ create_thread_aps (struct igc_thread *t)
     t->handler_ap = t->dflt_ap;
 }
 
+/* Register the calling thread, whose state is TS and whose stack starts
+   at COLD.  */
+
 static struct igc_thread_list *
-thread_add (struct thread_state *ts)
+thread_add (struct thread_state *ts, char const *cold)
 {
   mps_thr_t thr;
   mps_res_t res = mps_thread_reg (&thr, global_igc->arena);
   IGC_CHECK_RES (res);
+  /* Not earlier, because TS may be protected.  */
+  ts->m_stack_bottom = cold;
   struct igc_thread_list *t = register_thread (global_igc, thr, ts);
   root_create_thread (t);
   create_thread_aps (&t->d);
   return t;
 }
 
-void *
-igc_thread_add (struct thread_state *ts)
+/* Register the calling thread, a new one that doesn't hold the global
+   lock yet.  TS is its state and COLD is the start of its stack.  */
+
+void
+igc_thread_add (struct thread_state *ts, char const *cold)
 {
+  struct igc_thread_list *t = thread_add (ts, cold);
   eassert ((igc_thread_check_specpdl (ts, ts->m_specpdl - 1), true));
-  struct igc_thread_list *t = thread_add (ts);
   root_create_bc (t);
-  return t;
+  ts->gc_info = t;
 }
 
 static igc_root_list *
@@ -3970,7 +3983,7 @@ add_main_thread (void)
   igc_assert (current_thread == &main_thread.s);
   igc_assert (current_thread->gc_info == NULL);
   igc_assert (current_thread->m_stack_bottom == stack_bottom);
-  struct igc_thread_list *t = thread_add (current_thread);
+  struct igc_thread_list *t = thread_add (current_thread, stack_bottom);
   current_thread->gc_info = t;
   igc_assert (t->d.ts == current_thread);
 }
