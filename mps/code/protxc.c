@@ -174,6 +174,35 @@ static void protMustSend(mach_msg_header_t *head)
 }
 
 
+/* protFaultMode -- did the mutator want to read or to write?
+ *
+ * Local to Emacs.  Without knowing this, each read of a segment that is
+ * also protected against writing counts as a write: the segment loses
+ * its summary, and has to be scanned again in the next collection.
+ */
+
+static AccessSet protFaultMode(mach_port_t thread)
+{
+#if defined(MPS_ARCH_A6)
+  arm_exception_state64_t state;
+  mach_msg_type_number_t count = ARM_EXCEPTION_STATE64_COUNT;
+
+  if (thread_get_state(thread, ARM_EXCEPTION_STATE64,
+                       (thread_state_t)&state, &count) == KERN_SUCCESS) {
+    unsigned exceptionClass = (state.__esr >> 26) & 0x3f;
+    /* A data abort from a lower exception level, that is user space.
+       Bit 6 is WnR, bit 8 is CM (cache maintenance). */
+    if (exceptionClass == 0x24 && (state.__esr & (1u << 8)) == 0
+        && (state.__esr & (1u << 6)) == 0)
+      return AccessREAD;
+  }
+#else
+  UNUSED(thread);
+#endif
+  return AccessREAD | AccessWRITE;
+}
+
+
 /* protCatchOne -- catch one EXC_BAD_ACCESS exception message.
  *
  * macOS provides a function exc_server (in
@@ -240,7 +269,7 @@ static void protCatchOne(void)
                             (void *)request.old_state);
 
     if (ArenaAccess(context.address,
-                    AccessREAD | AccessWRITE,
+                    protFaultMode(request.thread.name),
                     &context)) {
       /* Send a reply that will cause the thread to continue.
          Note that ArenaAccess may have updated request.old_state
