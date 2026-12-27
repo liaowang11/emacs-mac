@@ -385,15 +385,35 @@ extern Res TraceAddWhite(Trace trace, Seg seg);
 extern void TraceCondemnStart(Trace trace);
 extern Res TraceCondemnEnd(double *mortalityReturn, Trace trace);
 extern Res TraceStart(Trace trace, double mortality, double finishingTime);
+extern void SegSetNoYoung(Seg seg, Bool noYoung);
 extern Bool TraceSharedWork(Arena arena);
 extern Bool TraceSyncWork(Arena arena);
 extern Bool TraceSharedPending(Arena arena);
 
 /* Collecting while the mutator runs -- see <code/shared.c> */
 extern Bool SharedEnabled;
+
+/* Counters, times in clock ticks.  Not reset. */
+typedef struct SharedStatsStruct {
+  Count flips; Clock flipTime; Clock flipMax;
+  Count faults; Clock faultTime; Clock faultMax;
+  Count sharedScans; Clock sharedScanTime; Clock sharedScanMax;
+  Count syncScans; Clock syncScanTime; Clock syncScanMax;
+  Count polls; Clock pollTime; Clock pollMax;
+  Count purges; Clock purgeTime; Clock purgeMax;
+} SharedStatsStruct;
+extern SharedStatsStruct SharedStats;
+#define SHARED_COUNT(name, start) \
+  BEGIN \
+    Clock _t = ClockNow() - (start); \
+    ++SharedStats.name##s; \
+    SharedStats.name##Time += _t; \
+    if (_t > SharedStats.name##Max) SharedStats.name##Max = _t; \
+  END
 extern Res SharedStart(Arena arena);
 extern Bool SharedPoll(Arena arena, Clock start);
 extern Bool SharedTraceStarted(Arena arena);
+extern void SharedTraceFinished(Arena arena);
 
 extern Bool TracePoll(Work *workReturn, Bool *collectWorldReturn,
                       Globals globals, Bool collectWorldAllowed);

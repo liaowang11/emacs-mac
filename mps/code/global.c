@@ -347,6 +347,7 @@ Res GlobalsInit(Globals arenaGlobals)
   arena->emergency = FALSE;
   arena->sharedRunning = FALSE;
   arena->sharedDone = TRUE;
+  arena->sharedHide = FALSE;
   arena->sharedFill = 0.0;
 
   arena->stackWarm = NULL;
@@ -745,6 +746,7 @@ void (ArenaPoll)(Globals globals)
   EVENT1(ArenaPollBegin, arena);
 
   if (SharedPoll(arena, start)) {
+    SHARED_COUNT(poll, start);
     /* The collector's thread is at work. */
     globals->pollThreshold = globals->fillMutatorSize + ArenaPollALLOCTIME;
     globals->insidePoll = FALSE;
@@ -764,6 +766,7 @@ void (ArenaPoll)(Globals globals)
     ArenaAccumulateTime(arena, start, ClockNow());
   }
 
+  SHARED_COUNT(poll, start);
   EVENT2(ArenaPollEnd, arena, BOOLOF(workWasDone));
 
   globals->insidePoll = FALSE;
@@ -971,6 +974,7 @@ void ArenaPokeSeg(Arena arena, Seg seg, Ref *p, Ref ref)
   *p = ref;
   summary = SegSummary(seg);
   summary = RefSetAdd(arena, summary, (Addr)ref);
+  SegSetNoYoung(seg, FALSE); /* <code/trace.c#.young> */
   SegSetSummary(seg, summary);
   ShieldCover(arena, seg);
 }

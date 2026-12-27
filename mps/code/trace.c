@@ -114,6 +114,10 @@ void ScanStateInit(ScanState ss, TraceSet ts, Arena arena,
   ss->arena = arena;
   ss->wasMarked = TRUE;
   ss->alias = 0;
+  ss->young = FALSE;
+#if defined(CHECK_YOUNG)
+  ss->foundWhite = FALSE;
+#endif
   ScanStateSetWhite(ss, white);
   STATISTIC(ss->fixRefCount = (Count)0);
   STATISTIC(ss->segRefCount = (Count)0);
@@ -491,6 +495,34 @@ void TraceCondemnStart(Trace trace)
 }
 
 
+/* traceInitYoung -- see .young
+ *
+ * Sets trace->minor if the top generation is not condemned, and
+ * trace->youngKnown if all others are condemned, and objects that
+ * survive go from there to the top generation.
+ */
+
+static void traceInitYoung(Trace trace)
+{
+  Arena arena = trace->arena;
+  Ring node, next;
+
+  trace->minor = !TraceSetIsMember(arena->topGen.activeTraces, trace);
+  trace->youngKnown = TRUE;
+  RING_FOR(node, &arena->chainRing, next) {
+    Chain chain = RING_ELT(Chain, chainRing, node);
+    size_t i;
+    for (i = 0; i < chain->genCount; ++i) {
+      GenDesc gen = &chain->gens[i];
+      if (!RingIsSingle(&gen->segRing)
+          && (chain->genCount > 1
+              || !TraceSetIsMember(gen->activeTraces, trace)))
+        trace->youngKnown = FALSE;
+    }
+  }
+}
+
+
 /* TraceCondemnEnd -- condemn segments for trace
  *
  * Condemn the segments in the generations that were selected since
@@ -518,6 +550,8 @@ Res TraceCondemnEnd(double *mortalityReturn, Trace trace)
   AVER(trace->state == TraceINIT);
   AVER(trace->white == ZoneSetEMPTY);
 
+  traceInitYoung(trace);
+
   ShieldHold(trace->arena);
   RING_FOR(genNode, &trace->genRing, genNext) {
     Size condemnedBefore, condemnedGen;
@@ -531,6 +565,14 @@ Res TraceCondemnEnd(double *mortalityReturn, Trace trace)
       res = TraceAddWhite(trace, &gcseg->segStruct);
       if (res != ResOK)
         goto failBegin;
+      /* .young: Does it contain objects that are not condemned? */
+      if (gcseg->segStruct.young
+          && !TraceSetIsMember(SegWhite(&gcseg->segStruct), trace)) {
+        Buffer buffer;
+        if (!SegBuffer(&buffer, &gcseg->segStruct)
+            || BufferScanLimit(buffer) != SegBase(&gcseg->segStruct))
+          trace->youngKnown = FALSE;
+      }
     }
     AVER(trace->condemned >= condemnedBefore);
     condemnedGen = trace->condemned - condemnedBefore;
@@ -922,6 +964,8 @@ void TraceDestroyInit(Trace trace)
 
 void TraceDestroyFinished(Trace trace)
 {
+  Arena arena;
+
   AVERT(Trace, trace);
   AVER(trace->state == TraceFINISHED);
 
@@ -944,7 +988,9 @@ void TraceDestroyFinished(Trace trace)
   STATISTIC(EVENT4(TraceStatReclaim, trace, trace->arena,
                    trace->reclaimCount, trace->reclaimSize));
 
+  arena = trace->arena;
   traceDestroyCommon(trace);
+  SharedTraceFinished(arena);
 }
 
 
@@ -1264,6 +1310,7 @@ static Res traceScanSegRes(TraceSet ts, Rank rank, Arena arena, Seg seg)
 {
   Bool wasTotal;
   ZoneSet white;
+  Bool youngKnown;
   Res res;
 
   /* The reason for scanning a segment is that it's grey. */
@@ -1320,6 +1367,52 @@ static Res traceScanSegRes(TraceSet ts, Rank rank, Arena arena, Seg seg)
      */
     AVER(RefSetSub(ScanStateUnfixedSummary(ss), SegSummary(seg))); /* <design/check/#.common> */
 
+#if defined(CHECK_YOUNG)
+    /* .young.check: For testing, TraceStart doesn't skip the segments that
+       it could skip.  Would it have been right? */
+    AVER(!seg->skippable || !ss->foundWhite);
+    if (res == ResOK)
+      seg->skippable = FALSE;
+#endif
+
+    /* .young: Zones say little about the generation of an object when a
+     * heap has been in use for some time, because the generations then
+     * share most zones.  Then each collection of the nursery would scan
+     * most of the heap.  So remember exactly which old segments have no
+     * references to the nursery.  This relies on these facts:
+     *
+     * - Objects that survive go from the nursery to the top generation,
+     *   except if they stay in place.
+     *
+     * - All objects in the nursery that existed at the flip are condemned
+     *   (see TraceCondemnEnd), so that a reference to one of them passes
+     *   the zone check, and gets to _mps_fix2.
+     *
+     * - The mutator can't write to a grey segment.  So this scan sees only
+     *   references that existed at the flip.
+     *
+     * - Once noYoung is set, a write to the segment faults, and that clears
+     *   it (see TraceSegAccess).
+     */
+    youngKnown = TRUE;
+    {
+      TraceId ti; Trace trace;
+      TRACE_SET_ITER(ti, trace, ts, arena)
+        if (!trace->youngKnown)
+          youngKnown = FALSE;
+      TRACE_SET_ITER_END(ti, trace, ts, arena);
+    }
+    if (youngKnown && !seg->young) {
+      if (ss->young) {
+        if (seg->defer < WB_YOUNG_DELAY)
+          seg->defer = WB_YOUNG_DELAY;
+      } else if (seg->defer > 0)
+        --seg->defer;
+      SegSetNoYoung(seg, res == ResOK && wasTotal
+                         && !ss->young && seg->defer == 0);
+    } else {
+      SegSetNoYoung(seg, FALSE);
+
     /* Write barrier deferral -- see <design/write-barrier#.deferral>. */
     /* Did the segment refer to the white set? */
     if (ZoneSetInter(ScanStateUnfixedSummary(ss), white) == ZoneSetEMPTY) {
@@ -1330,6 +1423,7 @@ static Res traceScanSegRes(TraceSet ts, Rank rank, Arena arena, Seg seg)
       /* Interesting scan. Defer raising the write barrier. */
       if (seg->defer < WB_DEFER_DELAY)
         seg->defer = WB_DEFER_DELAY;
+    }
     }
 
     ScanStateUpdateSummary(ss, seg, res == ResOK && wasTotal);
@@ -1408,7 +1502,7 @@ void TraceSegAccess(Arena arena, Seg seg, AccessSet mode)
   /* If it's a write access, then the segment must have a summary that */
   /* is smaller than the mutator's summary (which is assumed to be */
   /* RefSetUNIV). */
-  AVER(!writeHit || SegSummary(seg) != RefSetUNIV);
+  AVER(!writeHit || SegSummary(seg) != RefSetUNIV || seg->noYoung);
 
   EVENT3(TraceAccess, arena, seg, mode);
 
@@ -1448,8 +1542,10 @@ void TraceSegAccess(Arena arena, Seg seg, AccessSet mode)
 
   /* The write barrier handling must come after the read barrier, */
   /* because the latter may set the summary and raise the write barrier. */
-  if (writeHit)
+  if (writeHit) {
+    SegSetNoYoung(seg, FALSE); /* .young */
     SegSetSummary(seg, RefSetUNIV);
+  }
 
   /* The segment must now be accessible. */
   AVER(BS_INTER(mode, SegSM(seg)) == AccessSetEMPTY);
@@ -1532,6 +1628,8 @@ mps_res_t _mps_fix2(mps_ss_t mps_ss, mps_addr_t *mps_ref_io)
       ++ss->segRefCount;
       EVENT_CRITICAL1(TraceFixSeg, seg);
     });
+    if (seg->young)
+      ss->young = TRUE; /* .young */
     goto done;
   }
 
@@ -1552,6 +1650,11 @@ mps_res_t _mps_fix2(mps_ss_t mps_ss, mps_addr_t *mps_ref_io)
     AVER_CRITICAL(ref == (Ref)*mps_ref_io);
     return res;
   }
+#if defined(CHECK_YOUNG)
+  ss->foundWhite = TRUE;
+#endif
+  if (seg->young && ref == (Ref)*mps_ref_io)
+    ss->young = TRUE; /* .young */
 
 done:
   /* <design/trace#.fix.fixed.all> */
@@ -1717,6 +1820,7 @@ Res TraceStart(Trace trace, double mortality, double finishingTime)
 {
   Arena arena;
   Res res;
+  Clock start;
   Seg seg;
 
   AVERT(Trace, trace);
@@ -1726,6 +1830,7 @@ Res TraceStart(Trace trace, double mortality, double finishingTime)
   AVER(finishingTime >= 0.0);
   AVER(trace->condemned > 0);
 
+  start = ClockNow();
   arena = trace->arena;
 
   /* From the already set up white set, derive a grey set. */
@@ -1749,7 +1854,14 @@ Res TraceStart(Trace trace, double mortality, double finishingTime)
         /* to the white set.  This is done by seeing if the summary */
         /* of references in the segment intersects with the */
         /* approximation to the white set. */
-        if(ZoneSetInter(SegSummary(seg), trace->white) != ZoneSetEMPTY) {
+        if(ZoneSetInter(SegSummary(seg), trace->white) != ZoneSetEMPTY
+#if !defined(CHECK_YOUNG)
+           && !(seg->noYoung && trace->minor) /* .young */
+#endif
+           ) {
+#if defined(CHECK_YOUNG)
+          seg->skippable = seg->noYoung && trace->minor;
+#endif
           /* Note: can a white seg get greyed as well?  At this point */
           /* we still assume it may.  (This assumption runs out in */
           /* PoolTrivGrey). */
@@ -1810,6 +1922,7 @@ Res TraceStart(Trace trace, double mortality, double finishingTime)
   AVER(traceBand(trace) == RankAMBIG);
   (void)traceBandAdvance(trace);
   AVER(traceBand(trace) == RankEXACT);
+  SHARED_COUNT(flip, start);
   return ResOK;
 }
 
@@ -1978,6 +2091,7 @@ Bool TraceSharedWork(Arena arena)
   res = traceScanSegRes(TraceSetSingle(trace), RankEXACT, arena, seg);
   arena->tracedWork += (double)(traceWork(trace) - oldWork);
   ArenaAccumulateTime(arena, start, ClockNow());
+  SHARED_COUNT(sharedScan, start);
 
   /* After an allocation failure, the segment is still grey, and the
      mutator's thread will deal with it. */
@@ -1992,6 +2106,7 @@ Bool TraceSyncWork(Arena arena)
 {
   Trace trace;
   Seg seg;
+  Clock start;
   Work oldWork;
   Res res;
 
@@ -2003,9 +2118,11 @@ Bool TraceSyncWork(Arena arena)
   seg = traceFindShared(trace, TRUE);
   if (seg == NULL)
     return FALSE;
+  start = ClockNow();
   oldWork = traceWork(trace);
   res = traceScanSeg(TraceSetSingle(trace), RankEXACT, arena, seg);
   AVER(res == ResOK);
+  SHARED_COUNT(syncScan, start);
   arena->tracedWork += (double)(traceWork(trace) - oldWork);
   return TRUE;
 }

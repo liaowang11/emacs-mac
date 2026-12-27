@@ -236,6 +236,12 @@ typedef struct SegStruct {      /* segment structure */
   TraceSet marksChanged : TraceLIMIT;	   /* propagation made progress */
   TraceSet propagationFinished : TraceLIMIT; /* propagation converged */
   BOOLFIELD(syncOnly);          /* don't scan via alias, <code/shared.c> */
+  BOOLFIELD(young);             /* not in top generation? */
+#if defined(CHECK_YOUNG)
+  BOOLFIELD(skippable);         /* could TraceStart skip it? */
+#endif
+  BOOLFIELD(noYoung);           /* no references to young segments, and
+                                   protected? <code/trace.c#.young> */
   Size alias;                   /* distance to second mapping, or 0 */
 } SegStruct;
 
@@ -423,6 +429,11 @@ typedef struct ScanStateStruct {
   STATISTIC_DECL(Count preservedInPlaceCount) /* objects preserved in place */
   STATISTIC_DECL(Size copiedSize) /* bytes copied */
   Size scannedSize;             /* bytes scanned */
+  Bool young;                   /* found a reference to an object that is
+                                   still in the nursery? <trace.c#.young> */
+#if defined(CHECK_YOUNG)
+  Bool foundWhite;              /* found a reference to a white segment? */
+#endif
   Size alias;                   /* scanning at this distance from the
                                    segment, <code/shared.c> */
 } ScanStateStruct;
@@ -447,6 +458,8 @@ typedef struct TraceStruct {
   RingStruct genRing;           /* ring of generations condemned for trace */
   STATISTIC_DECL(Size preTraceArenaReserved) /* ArenaReserved before this trace */
   Size condemned;               /* condemned bytes */
+  Bool minor;                   /* top generation not condemned? */
+  Bool youngKnown;              /* all of the others are condemned? */
   Size notCondemned;            /* collectable but not condemned */
   Size foundation;              /* initial grey set size */
   Work quantumWork;             /* tracing work to be done in each poll */
@@ -801,6 +814,7 @@ typedef struct mps_arena_s {
   /* fields for collecting while the mutator runs <code/shared.c> */
   Bool sharedRunning;           /* is there a collector thread? */
   Bool sharedDone;              /* nothing left for that thread? */
+  Bool sharedHide;              /* hide the second mapping, if idle? */
   double sharedFill;            /* fillMutatorSize when it got work */
 
   /* trace fields <code/trace.c> */

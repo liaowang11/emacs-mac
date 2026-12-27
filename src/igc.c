@@ -495,7 +495,6 @@ addr_align_down (void *addr, size_t align)
     else                                                                       \
       *head = r->next;                                                         \
     *d = r->d;                                                                 \
-    xfree (r);                                                                 \
   }
 
 static const char *obj_type_names[] = {
@@ -1178,6 +1177,9 @@ deregister_root (struct igc_root_list *r)
   lock_roots ();
   igc_root_list_remove (&root, &r->d.gc->roots, r);
   unlock_roots ();
+  /* Not earlier, because this may look for a root at R when checking is
+     enabled.  */
+  xfree (r);
   return root.root;
 }
 
@@ -1203,6 +1205,7 @@ deregister_thread (struct igc_thread_list *t)
 {
   struct igc_thread thread;
   igc_thread_list_remove (&thread, &t->d.gc->threads, t);
+  xfree (t);
   return thread.thr;
 }
 
@@ -5809,6 +5812,32 @@ really know what you are doing!  */)
   return Qnil;
 }
 
+DEFUN ("igc--shared-stats", Figc__shared_stats, Sigc__shared_stats, 0, 0, 0,
+       doc: /* Return numbers about the collector's work, as an alist.
+Times are in milliseconds.  Maxima are since the last call.  */)
+  (void)
+{
+  static const char *const names[] = {
+    "flips", "flip-time", "flip-max", "faults", "fault-time", "fault-max",
+    "shared-scans", "shared-time", "shared-max", "sync-scans", "sync-time",
+    "polls", "poll-time", "poll-max", "purges", "purge-time", "purge-max"
+  };
+  double v[countof (names)];
+  size_t n = mps_shared_stats (v, countof (v));
+  igc_assert (n == countof (v));
+  Lisp_Object result = Qnil;
+  for (int i = countof (names) - 1; i >= 0; i--)
+    {
+      bool count = (strchr (names[i], '-') == NULL
+		    || strstr (names[i], "scans") != NULL);
+      result = Fcons (Fcons (build_string (names[i]),
+			     count ? make_int (v[i])
+			     : make_float (v[i] * 1000)),
+		      result);
+    }
+  return result;
+}
+
 DEFUN ("igc--set-pause-time", Figc__set_pause_time,
        Sigc__set_pause_time, 1, 1, 0,
        doc: /* Set the arena pause time, in seconds, to PAUSE-TIME.
@@ -5916,6 +5945,11 @@ make_arena (struct igc *gc)
   MPS_ARGS_BEGIN (args)
   {
     MPS_ARGS_ADD (args, MPS_KEY_PAUSE_TIME, 0.01);
+    /* The default of 0.75 lets free memory grow to three times the size
+       of the heap, and more than this doesn't make it faster.  The
+       collector thread takes care of that itself.  */
+    if (!use_collector_thread ())
+      MPS_ARGS_ADD (args, MPS_KEY_SPARE, 0.3);
     size_t size;
     if (read_arena_size (&size))
       MPS_ARGS_ADD (args, MPS_KEY_ARENA_SIZE, size);
@@ -6700,6 +6734,7 @@ syms_of_igc (void)
   defsubr (&Sigc__process_messages);
   defsubr (&Sigc__set_commit_limit);
   defsubr (&Sigc__set_pause_time);
+  defsubr (&Sigc__shared_stats);
   defsubr (&Sigc__extra_dependency);
   defsubr (&Sigc__add_extra_dependency);
   defsubr (&Sigc__remove_extra_dependency);

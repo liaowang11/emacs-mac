@@ -137,6 +137,11 @@ static Res segAbsInit(Seg seg, Pool pool, Addr base, Size size, ArgList args)
   seg->queued = FALSE;
   seg->syncOnly = FALSE;
   seg->alias = 0;
+  seg->young = FALSE;
+  seg->noYoung = FALSE;
+#if defined(CHECK_YOUNG)
+  seg->skippable = FALSE;
+#endif
   seg->firstTract = NULL;
   RingInit(SegPoolRing(seg));
 
@@ -1334,6 +1339,7 @@ Res SegSingleAccess(Seg seg, Arena arena, Addr addr,
     ref = *(Ref *)addr;
     /* .tagging: ought to check the reference for a tag.  But
      * this is conservative. */
+    SegSetNoYoung(seg, FALSE); /* <code/trace.c#.young> */
     SegSetSummary(seg, RefSetAdd(arena, SegSummary(seg), ref));
 
     ShieldCover(arena, seg);
@@ -1737,10 +1743,24 @@ static void mutatorSegSyncWriteBarrier(Seg seg)
 {
   Arena arena = PoolArena(SegPool(seg));
   /* Can't check seg -- this function enforces invariants tested by SegCheck. */
-  if (SegSummary(seg) == RefSetUNIV)
+  if (SegSummary(seg) == RefSetUNIV && !seg->noYoung)
     ShieldLower(arena, seg, AccessWRITE);
   else
     ShieldRaise(arena, seg, AccessWRITE);
+}
+
+
+/* SegSetNoYoung -- set or clear noYoung <code/trace.c#.young> */
+
+void SegSetNoYoung(Seg seg, Bool noYoung)
+{
+  /* Other segments have no write barrier, so nothing would clear it. */
+  if (!IsA(MutatorSeg, seg))
+    noYoung = FALSE;
+  if (seg->noYoung != noYoung) {
+    seg->noYoung = noYoung;
+    mutatorSegSyncWriteBarrier(seg);
+  }
 }
 
 

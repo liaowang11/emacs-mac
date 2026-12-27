@@ -31,6 +31,12 @@
  * pools, weak references, and reclaiming, is done in the mutator's
  * thread as usual.  See SharedPoll.
  *
+ * .hide: macOS counts a page once per mapping that has touched it, so the
+ * process seems to use up to twice the memory.  Changing the protection
+ * drops the pages from the second mapping (they are mapped again on the
+ * next access).  The thread does that after a trace, at most once per
+ * second.
+ *
  * .assist: If the mutator allocates much before this thread is done, it
  * helps, so that the heap does not grow without limit.
  */
@@ -40,6 +46,7 @@
 SRCID(shared, "$Id$");
 
 Bool SharedEnabled = FALSE;
+SharedStatsStruct SharedStats;
 
 #if defined(MPS_OS_XC)
 
@@ -47,6 +54,7 @@ Bool SharedEnabled = FALSE;
 #include <mach/semaphore.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/mman.h>
 
 /* The system header hides this, because of _POSIX_C_SOURCE. */
 extern int pthread_setname_np(const char *);
@@ -55,6 +63,12 @@ static semaphore_t sharedSemaphore;
 
 /* How much the mutator may allocate before it has to help. */
 #define SharedSLACK (64.0 * 1024 * 1024)
+
+/* How much spare memory to keep: between collections, as a part of the
+   committed memory, and when idle. And how much to release in one step. */
+#define SharedSPARE 0.3
+#define SharedSPAREIDLE ((Size)16 * 1024 * 1024)
+#define SharedPURGE ((Size)4 * 1024 * 1024)
 
 
 /* sharedKick -- tell the thread that there is work */
@@ -70,6 +84,55 @@ static void sharedKick(Arena arena)
 }
 
 
+/* sharedHide -- see .hide */
+
+static void sharedHide(Arena arena)
+{
+  Ring node, next;
+
+  arena->sharedHide = FALSE;
+  RING_FOR(node, ArenaChunkRing(arena), next) {
+    Chunk chunk = RING_ELT(Chunk, arenaRing, node);
+    if (chunk->alias != 0) {
+      void *base = (void *)AddrAdd(chunk->base, chunk->alias);
+      size_t size = (size_t)AddrOffset(chunk->base, chunk->limit);
+      int r = mprotect(base, size, PROT_NONE);
+      AVER(r == 0);
+      r = mprotect(base, size, PROT_READ | PROT_WRITE);
+      AVER(r == 0);
+    }
+  }
+}
+
+
+/* sharedPurge -- return spare memory to the system
+ *
+ * Spare memory makes collections faster, but it's of no use while there
+ * are none.  Do this in small steps, so that the mutator doesn't have to
+ * wait.  ArenaSpare should be larger than SharedSPARE, because VMFree
+ * releases memory in the mutator's thread when there is more than that.
+ */
+
+static void sharedPurge(Arena arena, Bool idle)
+{
+  Bool more;
+
+  do {
+    Clock start;
+    ArenaEnter(arena);
+    start = ClockNow();
+    more = arena->busyTraces == TraceSetEMPTY
+      && ((double)ArenaSpareCommitted(arena)
+          > (idle ? (double)SharedSPAREIDLE
+             : SharedSPARE * (double)ArenaCommitted(arena)))
+      && Method(Arena, arena, purgeSpare)(arena, SharedPURGE) > 0;
+    SHARED_COUNT(purge, start);
+    ArenaLeave(arena);
+    LockYield(ArenaGlobals(arena)->lock);
+  } while (more);
+}
+
+
 /* sharedThread -- the main function of the thread */
 
 ATTRIBUTE_NORETURN
@@ -79,18 +142,35 @@ static void *sharedThread(void *p)
 
   (void)pthread_setname_np("MPS collector");
   for (;;) {
-    Bool more;
+    Bool more, hide = FALSE;
+    kern_return_t kr;
 
-    while (semaphore_wait(sharedSemaphore) != KERN_SUCCESS)
-      NOOP;
     do {
       ArenaEnter(arena);
       more = TraceSharedWork(arena);
-      if (!more)
+      if (!more) {
         arena->sharedDone = TRUE;
+        hide = arena->sharedHide;
+      }
       ArenaLeave(arena);
       LockYield(ArenaGlobals(arena)->lock);
     } while (more);
+
+    if (hide) {
+      static const mach_timespec_t second = { 1, 0 };
+      sharedPurge(arena, FALSE);
+      kr = semaphore_timedwait(sharedSemaphore, second);
+      if (kr == KERN_OPERATION_TIMED_OUT) {
+        ArenaEnter(arena);
+        if (arena->busyTraces == TraceSetEMPTY)
+          sharedHide(arena);
+        ArenaLeave(arena);
+        sharedPurge(arena, TRUE);
+      }
+    } else
+      kr = semaphore_wait(sharedSemaphore);
+    AVER(kr == KERN_SUCCESS || kr == KERN_ABORTED
+         || kr == KERN_OPERATION_TIMED_OUT);
   }
 }
 
@@ -176,6 +256,19 @@ Bool SharedTraceStarted(Arena arena)
   return TRUE;
 }
 
+
+/* SharedTraceFinished -- a trace has just finished */
+
+void SharedTraceFinished(Arena arena)
+{
+  if (arena->sharedRunning && !arena->sharedHide) {
+    kern_return_t kr;
+    arena->sharedHide = TRUE;
+    kr = semaphore_signal(sharedSemaphore);
+    AVER(kr == KERN_SUCCESS);
+  }
+}
+
 #else /* not MPS_OS_XC */
 
 Res SharedStart(Arena arena)
@@ -195,6 +288,11 @@ Bool SharedTraceStarted(Arena arena)
 {
   UNUSED(arena);
   return FALSE;
+}
+
+void SharedTraceFinished(Arena arena)
+{
+  UNUSED(arena);
 }
 
 #endif /* not MPS_OS_XC */

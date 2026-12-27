@@ -725,6 +725,7 @@
 #define WB_DEFER_INIT  3  /* boring scans after new segment */
 #define WB_DEFER_DELAY 3  /* boring scans after interesting scan */
 #define WB_DEFER_HIT   1  /* boring scans after barrier hit */
+#define WB_YOUNG_DELAY 1  /* same after a reference to the nursery */
 
 
 /* Apple Hardened Runtime

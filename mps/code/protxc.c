@@ -265,12 +265,14 @@ static void protCatchOne(void)
 
     /* The cast via Word suppresses "cast to pointer from integer of
        different size" warnings in GCC, for the  XCI3GC build. */
+    Clock start = ClockNow();
     MutatorContextInitFault(&context, (Addr)(Word)request.code[1],
                             (void *)request.old_state);
 
     if (ArenaAccess(context.address,
                     protFaultMode(request.thread.name),
                     &context)) {
+      SHARED_COUNT(fault, start);
       /* Send a reply that will cause the thread to continue.
          Note that ArenaAccess may have updated request.old_state
          via context.thread_state, and that will get copied to the

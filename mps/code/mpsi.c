@@ -429,6 +429,33 @@ mps_res_t mps_arena_shared_start(mps_arena_t arena)
 }
 
 
+/* mps_shared_stats -- numbers for tuning, times in seconds */
+
+size_t mps_shared_stats(double *v, size_t n)
+{
+  double t = (double)ClocksPerSec();
+  double r[] = {
+    (double)SharedStats.flips, (double)SharedStats.flipTime / t,
+    (double)SharedStats.flipMax / t,
+    (double)SharedStats.faults, (double)SharedStats.faultTime / t,
+    (double)SharedStats.faultMax / t,
+    (double)SharedStats.sharedScans, (double)SharedStats.sharedScanTime / t,
+    (double)SharedStats.sharedScanMax / t,
+    (double)SharedStats.syncScans, (double)SharedStats.syncScanTime / t,
+    (double)SharedStats.polls, (double)SharedStats.pollTime / t,
+    (double)SharedStats.pollMax / t,
+    (double)SharedStats.purges, (double)SharedStats.purgeTime / t,
+    (double)SharedStats.purgeMax / t
+  };
+  size_t i, len = sizeof r / sizeof r[0];
+  for (i = 0; i < n && i < len; ++i)
+    v[i] = r[i];
+  SharedStats.flipMax = SharedStats.faultMax = SharedStats.sharedScanMax
+    = SharedStats.pollMax = SharedStats.purgeMax = 0;
+  return len;
+}
+
+
 /* mps_ss_alias -- at which distance from the objects are we scanning?
  *
  * If this is not 0, the scan method gets a second address of the

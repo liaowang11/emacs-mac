@@ -1666,6 +1666,9 @@ static Res amcSegFix(Seg seg, ScanState ss, Ref *refIO)
       toSeg = BufferSeg(buffer);
       if (toSeg->alias == 0)
         ShieldExpose(arena, toSeg);
+#if defined(CHECK_YOUNG)
+      toSeg->skippable = FALSE;
+#endif
 
       /* Since we're moving an object from one segment to another, */
       /* union the greyness and the summaries together. */

@@ -626,6 +626,7 @@ Res PoolGenAlloc(Seg *segReturn, PoolGen pgen, SegClass klass, Size size,
     return res;
 
   RingAppend(&gen->segRing, &SegGCSeg(seg)->genRing);
+  seg->young = (gen != &arena->topGen);
 
   moreZones = ZoneSetUnion(zones, ZoneSetOfSeg(arena, seg));
   gen->zones = moreZones;
