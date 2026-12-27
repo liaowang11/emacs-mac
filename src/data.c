@@ -38,6 +38,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 # include "igc.h"
 #endif
 
+static void swap_in_binding (struct Lisp_Buffer_Local_Value *, Lisp_Object);
 static void swap_in_symval_forwarding (struct Lisp_Symbol *,
 				       struct Lisp_Buffer_Local_Value *);
 
@@ -1585,34 +1586,54 @@ swap_in_global_binding (struct Lisp_Symbol *symbol)
 static void
 swap_in_symval_forwarding (struct Lisp_Symbol *symbol, struct Lisp_Buffer_Local_Value *blv)
 {
-  register Lisp_Object tem1;
-
   eassert (blv == SYMBOL_BLV (symbol));
 
-  tem1 = blv->where;
-
-  if (NILP (tem1)
-      || current_buffer != XBUFFER (tem1))
+  if (NILP (blv->where) || current_buffer != XBUFFER (blv->where))
     {
+      Lisp_Object var;
+      XSETSYMBOL (var, symbol);
+      swap_in_binding (blv, assq_no_quit (var, BVAR (current_buffer,
+						     local_var_alist)));
+    }
+}
 
-      /* Unload the previously loaded binding.  */
-      tem1 = blv->valcell;
-      if (blv->fwd)
-	set_blv_value (blv, do_symval_forwarding (blv->fwd));
-      /* Choose the new binding.  */
-      {
-	Lisp_Object var;
-	XSETSYMBOL (var, symbol);
-	tem1 = assq_no_quit (var, BVAR (current_buffer, local_var_alist));
-	set_blv_where (blv, Fcurrent_buffer ());
-      }
-      if (!(blv->found = !NILP (tem1)))
-	tem1 = blv->defcell;
+/* Load the current buffer's binding of the variable with the value cell
+   BLV.  BINDING is its element of the buffer's local_var_alist, or nil if
+   it has none.  */
 
-      /* Load the new binding.  */
-      set_blv_valcell (blv, tem1);
-      if (blv->fwd)
-	store_symval_forwarding (blv->fwd, blv_value (blv), NULL);
+static void
+swap_in_binding (struct Lisp_Buffer_Local_Value *blv, Lisp_Object binding)
+{
+  /* Unload the previously loaded binding.  */
+  if (blv->fwd)
+    set_blv_value (blv, do_symval_forwarding (blv->fwd));
+
+  /* Choose the new binding.  */
+  set_blv_where (blv, Fcurrent_buffer ());
+  if (!(blv->found = !NILP (binding)))
+    binding = blv->defcell;
+
+  /* Load the new binding.  */
+  set_blv_valcell (blv, binding);
+  if (blv->fwd)
+    store_symval_forwarding (blv->fwd, blv_value (blv), NULL);
+}
+
+/* If SYMBOL is a buffer-local variable that forwards into a C variable,
+   load its binding BINDING in the current buffer, as above, unless it is
+   loaded already.  The caller knows BINDING, so this saves a search in
+   local_var_alist, which can be long.  */
+
+void
+swap_in_forwarded_binding (struct Lisp_Symbol *symbol, Lisp_Object binding)
+{
+  if (symbol->u.s.redirect == SYMBOL_LOCALIZED)
+    {
+      struct Lisp_Buffer_Local_Value *blv = SYMBOL_BLV (symbol);
+      if (blv->fwd
+	  && !(BUFFERP (blv->where)
+	       && XBUFFER (blv->where) == current_buffer))
+	swap_in_binding (blv, binding);
     }
 }
 

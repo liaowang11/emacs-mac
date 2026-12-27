@@ -4621,6 +4621,7 @@ extern void notify_variable_watchers (Lisp_Object, Lisp_Object,
 				      Lisp_Object, Lisp_Object);
 extern Lisp_Object indirect_function (Lisp_Object);
 extern Lisp_Object find_symbol_value (Lisp_Object);
+extern void swap_in_forwarded_binding (struct Lisp_Symbol *, Lisp_Object);
 
 enum {
   Cmp_Bit_EQ,

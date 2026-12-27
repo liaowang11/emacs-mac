@@ -2408,21 +2408,15 @@ void set_buffer_internal_2 (register struct buffer *b)
   /* Look down buffer's list of local Lisp variables
      to find and update any that forward into C variables.  */
 
-  do
-    {
-      for (tail = BVAR (b, local_var_alist); CONSP (tail); tail = XCDR (tail))
-	{
-	  Lisp_Object var = XCAR (XCAR (tail));
-	  struct Lisp_Symbol *sym = XSYMBOL (var);
-	  if (sym->u.s.redirect == SYMBOL_LOCALIZED /* Just to be sure.  */
-	      && SYMBOL_BLV (sym)->fwd)
-	    /* Just reference the variable
-	       to cause it to become set for this buffer.  */
-	    Fsymbol_value (var);
-	}
-    }
-  /* Do the same with any others that were local to the previous buffer */
-  while (b != old_buf && (b = old_buf, b));
+  for (tail = BVAR (b, local_var_alist); CONSP (tail); tail = XCDR (tail))
+    swap_in_forwarded_binding (XSYMBOL (XCAR (XCAR (tail))), XCAR (tail));
+
+  /* Do the same with any others that were local to the previous buffer.
+     The new one has no bindings for those that aren't loaded now.  */
+  if (old_buf && old_buf != b)
+    for (tail = BVAR (old_buf, local_var_alist); CONSP (tail);
+	 tail = XCDR (tail))
+      swap_in_forwarded_binding (XSYMBOL (XCAR (XCAR (tail))), Qnil);
 }
 
 /* Switch to buffer B temporarily for redisplay purposes.

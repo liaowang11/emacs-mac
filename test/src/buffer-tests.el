@@ -8700,4 +8700,47 @@ Finally, kill the buffer and its temporary file."
                         (funcall size-with-text (+ x y))
                         (funcall size-with-text (cons x y))))))))
 
+(ert-deftest buffer-tests-switch-forwarded-local-variables ()
+  "Switching buffers must load local values that C code reads.
+`parse-sexp-ignore-comments' forwards into a C variable, and `scan-sexps'
+reads that."
+  (let ((text "(a ; )\n b)") (default (default-value 'parse-sexp-ignore-comments))
+        (bufs (list (generate-new-buffer "a") (generate-new-buffer "b")
+                    (generate-new-buffer "c"))))
+    (cl-flet ((scan () (scan-sexps 1 1)))
+      (unwind-protect
+          (progn
+            (setq-default parse-sexp-ignore-comments nil)
+            (dolist (b bufs)
+              (with-current-buffer b
+                (insert text)
+                (set-syntax-table (copy-syntax-table))
+                (modify-syntax-entry ?\; "<") (modify-syntax-entry ?\n ">")))
+            (with-current-buffer (nth 0 bufs)
+              (setq-local parse-sexp-ignore-comments t))
+            (with-current-buffer (nth 1 bufs)
+              ;; Another one before and after it in the list.
+              (setq-local fill-prefix "x")
+              (setq-local parse-sexp-ignore-comments nil)
+              (setq-local scroll-margin 3))
+            (dolist (i '(0 1 0 2 0 0 1 2 1 0 2))
+              (set-buffer (nth i bufs))
+              (should (= (scan) (if (= i 0) (1+ (length text)) 7)))
+              (should (eq parse-sexp-ignore-comments (= i 0))))
+            ;; Changes must go to the right place.
+            (set-buffer (nth 2 bufs))
+            (setq-default parse-sexp-ignore-comments t)
+            (should (= (scan) (1+ (length text))))
+            (set-buffer (nth 1 bufs))
+            (should (= (scan) 7))
+            (kill-local-variable 'parse-sexp-ignore-comments)
+            (should (= (scan) (1+ (length text))))
+            (set-buffer (nth 0 bufs))
+            (setq parse-sexp-ignore-comments nil)
+            (should (= (scan) 7))
+            (set-buffer (nth 1 bufs))
+            (should (= (scan) (1+ (length text)))))
+        (setq-default parse-sexp-ignore-comments default)
+        (mapc #'kill-buffer bufs)))))
+
 ;;; buffer-tests.el ends here
