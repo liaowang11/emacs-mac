@@ -9077,11 +9077,12 @@ process_pending_signals (void)
     return;
   mac_process_deferred_fatal_signal ();
 #endif
-  handle_async_input ();
-  do_pending_atimers ();
 #ifdef HAVE_MPS
+  /* Do this first because it can make input available.  */
   process_pending_signal_set ();
 #endif
+  handle_async_input ();
+  do_pending_atimers ();
 }
 
 /* Undo any number of BLOCK_INPUT calls down to level LEVEL,
@@ -14220,6 +14221,10 @@ set_pending_signal (enum pending_signal pending_signal)
     case PENDING_SIGUSR2:
       pending_signals = true;
       pending_signal_set[pending_signal] = true;
+      /* The signal may have arrived after the last check of
+	 pending_signals and before the call of select, or select may run
+	 in another thread.  So it doesn't always interrupt select.  */
+      child_signal_notify ();
       return;
     }
   emacs_abort ();
@@ -14241,6 +14246,8 @@ process_pending_signal_set (void)
 	    process_pending_sigwinch ();
 	    continue;
 	  case PENDING_SIGINT:
+	    /* This may not return.  Come back for the rest.  */
+	    pending_signals = true;
 	    process_pending_sigint ();
 	    continue;
 	  case PENDING_SIGUSR1:

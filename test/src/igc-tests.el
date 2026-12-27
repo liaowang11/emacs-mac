@@ -420,6 +420,31 @@
 Quit
 exited abnormally with code 255$"))))))
 
+(ert-deftest igc-tests-sigusr-wait ()
+  "Check that a deferred signal ends the wait for input."
+  (skip-when (memq system-type '(windows-nt ms-dos android)))
+  ;; This needs a wait for input, and GUI frames may wait in another way
+  ;; than text terminals.
+  (skip-when noninteractive)
+  (let ((special-event-map (copy-keymap special-event-map))
+        (handled nil))
+    (define-key special-event-map [sigusr1]
+                (lambda () (interactive) (setq handled (float-time))))
+    ;; It depends on the timing whether other events hide a problem.
+    (dotimes (_ 5)
+      (let ((start (float-time)))
+        (setq handled nil)
+        ;; The signal must not come from a child of this Emacs.  When that
+        ;; exits, SIGCHLD ends the wait, too.
+        (call-process "sh" nil nil nil "-c"
+                      (format "(sleep 0.5; kill -USR1 %d) >/dev/null 2>&1 &"
+                              (emacs-pid)))
+        (sit-for 0.2)
+        (while (and (not handled) (< (- (float-time) start) 4))
+          (sit-for 4))
+        (should handled)
+        (should (< (- handled start) 2))))))
+
 ;; Run in a child process that collects nearly all the time.  A new
 ;; thread uses Lisp objects, whose memory may be protected, before it runs
 ;; its function.

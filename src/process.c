@@ -301,7 +301,6 @@ static int child_signal_write_fd = -1;
 #ifndef WINDOWSNT
 static void child_signal_read (int, void *);
 #endif
-static void child_signal_notify (void);
 
 /* Indexed by descriptor, gives the process (if any) for that descriptor.  */
 static Lisp_Object chan_process[FD_SETSIZE];
@@ -7754,15 +7753,17 @@ child_signal_read (int fd, void *data)
 }
 #endif	/* !WINDOWSNT */
 
-/* Notify `wait_reading_process_output' of a process status
-   change.  */
+/* Notify `wait_reading_process_output' of a process status change, or,
+   if HAVE_MPS, of any signal that waits for process_pending_signals.
+   This can be called in a signal handler.  */
 
-static void
+void
 child_signal_notify (void)
 {
 #ifndef WINDOWSNT
   int fd = child_signal_write_fd;
-  eassert (0 <= fd);
+  if (fd < 0)
+    return;
   char dummy = 0;
   /* We used to error out here, like this:
 
@@ -8975,6 +8976,11 @@ init_process_emacs (int sockfd)
   memset (proc_encode_coding_system, 0, sizeof proc_encode_coding_system);
 #ifdef DATAGRAM_SOCKETS
   memset (datagram_address, 0, sizeof datagram_address);
+#endif
+
+#ifdef HAVE_MPS
+  /* All signals need this, not only SIGCHLD.  See set_pending_signal.  */
+  child_signal_init ();
 #endif
 
 #endif	/* subprocesses */

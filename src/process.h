@@ -301,6 +301,7 @@ extern void delete_read_fd (int fd);
 extern void add_write_fd (int fd, fd_callback func, void *data);
 extern void delete_write_fd (int fd);
 extern void catch_child_signal (void);
+extern void child_signal_notify (void);
 extern void restore_nofile_limit (void);
 
 #ifdef WINDOWSNT
