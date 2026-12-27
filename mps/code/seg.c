@@ -139,6 +139,7 @@ static Res segAbsInit(Seg seg, Pool pool, Addr base, Size size, ArgList args)
   seg->alias = 0;
   seg->young = FALSE;
   seg->noYoung = FALSE;
+  seg->hot = 0;
 #if defined(CHECK_YOUNG)
   seg->skippable = FALSE;
 #endif

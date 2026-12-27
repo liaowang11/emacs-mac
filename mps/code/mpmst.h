@@ -240,6 +240,7 @@ typedef struct SegStruct {      /* segment structure */
 #if defined(CHECK_YOUNG)
   BOOLFIELD(skippable);         /* could TraceStart skip it? */
 #endif
+  unsigned hot : 2;             /* mutator needed it, <code/trace.c#.hot> */
   BOOLFIELD(noYoung);           /* no references to young segments, and
                                    protected? <code/trace.c#.young> */
   Size alias;                   /* distance to second mapping, or 0 */

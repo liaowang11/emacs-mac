@@ -1514,6 +1514,8 @@ void TraceSegAccess(Arena arena, Seg seg, AccessSet mode)
     Rank rank;
     TraceSet traces;
 
+    seg->hot = 3; /* .hot */
+
     AVER(SegRankSet(seg) != RankSetEMPTY);
 
     /* Pick set of traces to scan for: */
@@ -1806,6 +1808,28 @@ static Res rootGrey(Root root, void *p)
 }
 
 
+/* traceSortGrey -- let the segments that the mutator needs go first
+ *
+ * .hot: The mutator can't use a segment before it has been scanned.  So
+ * scan those first that it was waiting for in one of the last traces.
+ */
+
+static void traceSortGrey(Arena arena)
+{
+  Ring ring = ArenaGreyRing(arena, RankEXACT);
+  Ring node, next;
+
+  RING_FOR(node, ring, next) {
+    Seg seg = SegOfGreyRing(node);
+    if (seg->hot > 0) {
+      --seg->hot;
+      RingRemove(node);
+      RingInsert(ring, node);
+    }
+  }
+}
+
+
 /* TraceStart -- start a trace whose white set has been established
  *
  * The main job of TraceStart is to set up the grey list for a trace.  The
@@ -1922,6 +1946,7 @@ Res TraceStart(Trace trace, double mortality, double finishingTime)
   AVER(traceBand(trace) == RankAMBIG);
   (void)traceBandAdvance(trace);
   AVER(traceBand(trace) == RankEXACT);
+  traceSortGrey(arena);
   SHARED_COUNT(flip, start);
   return ResOK;
 }
