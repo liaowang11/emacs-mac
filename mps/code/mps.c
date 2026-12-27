@@ -53,6 +53,7 @@
 #include "bt.c"
 #include "ring.c"
 #include "shield.c"
+#include "shared.c"
 #include "ld.c"
 #include "event.c"
 #include "sac.c"

@@ -315,6 +315,11 @@ static Res VMChunkCreate(Chunk *chunkReturn, VMArena vmArena, Size size)
   if (res != ResOK)
     goto failVMInit;
 
+  if (SharedEnabled) {
+    /* If this fails, scanning needs the shield, as usual. */
+    (void)VMAliasInit(vm);
+  }
+
   base = VMBase(vm);
   limit = VMLimit(vm);
 
@@ -342,6 +347,8 @@ static Res VMChunkCreate(Chunk *chunkReturn, VMArena vmArena, Size size)
     goto failChunkInit;
 
   BootBlockFinish(boot);
+
+  VMChunk2Chunk(vmChunk)->alias = vm->alias;
 
   vmChunk->sig = VMChunkSig;
   AVERT(VMChunk, vmChunk);

@@ -385,6 +385,16 @@ extern Res TraceAddWhite(Trace trace, Seg seg);
 extern void TraceCondemnStart(Trace trace);
 extern Res TraceCondemnEnd(double *mortalityReturn, Trace trace);
 extern Res TraceStart(Trace trace, double mortality, double finishingTime);
+extern Bool TraceSharedWork(Arena arena);
+extern Bool TraceSyncWork(Arena arena);
+extern Bool TraceSharedPending(Arena arena);
+
+/* Collecting while the mutator runs -- see <code/shared.c> */
+extern Bool SharedEnabled;
+extern Res SharedStart(Arena arena);
+extern Bool SharedPoll(Arena arena, Clock start);
+extern Bool SharedTraceStarted(Arena arena);
+
 extern Bool TracePoll(Work *workReturn, Bool *collectWorldReturn,
                       Globals globals, Bool collectWorldAllowed);
 

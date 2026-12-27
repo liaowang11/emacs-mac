@@ -39,6 +39,7 @@
 #include "lock.h"
 
 #include <pthread.h> /* see .feature.li in config.h */
+#include <sched.h>
 #include <semaphore.h>
 #include <errno.h>
 
@@ -55,6 +56,7 @@ typedef struct LockStruct {
   Sig sig;                      /* design.mps.sig.field */
   unsigned long claims;         /* # claims held by owner */
   pthread_mutex_t mut;          /* the mutex itself */
+  _Atomic int waiting;          /* # threads waiting in LockClaim */
 } LockStruct;
 
 
@@ -86,6 +88,7 @@ void (LockInit)(Lock lock)
 
   AVER(lock != NULL);
   lock->claims = 0;
+  lock->waiting = 0;
   res = pthread_mutexattr_init(&attr);
   AVER(res == 0);
   res = pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK);
@@ -122,7 +125,12 @@ void (LockClaim)(Lock lock)
 
   AVERT(Lock, lock);
 
-  res = pthread_mutex_lock(&lock->mut);
+  res = pthread_mutex_trylock(&lock->mut);
+  if (res != 0) {
+    ++lock->waiting;
+    res = pthread_mutex_lock(&lock->mut);
+    --lock->waiting;
+  }
   /* pthread_mutex_lock will error if we own the lock already. */
   AVER(res == 0); /* <design/check/#.common> */
 
@@ -145,6 +153,16 @@ void (LockRelease)(Lock lock)
   res = pthread_mutex_unlock(&lock->mut);
   /* pthread_mutex_unlock will error if we didn't own the lock. */
   AVER(res == 0);
+}
+
+
+/* LockYield -- let threads that wait for the lock go first */
+
+void LockYield(Lock lock)
+{
+  AVERT(Lock, lock);
+  while (lock->waiting > 0)
+    (void)sched_yield();
 }
 
 

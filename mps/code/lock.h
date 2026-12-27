@@ -78,6 +78,15 @@ extern void LockClaim(Lock lock);
 extern void LockRelease(Lock lock);
 
 
+/*  LockYield
+ *
+ *  Lets threads that wait for the lock go first.  Must not own the lock.
+ *  <code/shared.c>
+ */
+
+extern void LockYield(Lock lock);
+
+
 /*  LockCheck -- Validation */
 
 extern Bool LockCheck(Lock lock);

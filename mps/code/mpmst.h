@@ -235,6 +235,8 @@ typedef struct SegStruct {      /* segment structure */
   TraceSet propagationNeeded : TraceLIMIT; /* used for ephemerons */
   TraceSet marksChanged : TraceLIMIT;	   /* propagation made progress */
   TraceSet propagationFinished : TraceLIMIT; /* propagation converged */
+  BOOLFIELD(syncOnly);          /* don't scan via alias, <code/shared.c> */
+  Size alias;                   /* distance to second mapping, or 0 */
 } SegStruct;
 
 
@@ -421,6 +423,8 @@ typedef struct ScanStateStruct {
   STATISTIC_DECL(Count preservedInPlaceCount) /* objects preserved in place */
   STATISTIC_DECL(Size copiedSize) /* bytes copied */
   Size scannedSize;             /* bytes scanned */
+  Size alias;                   /* scanning at this distance from the
+                                   segment, <code/shared.c> */
 } ScanStateStruct;
 
 
@@ -793,6 +797,11 @@ typedef struct mps_arena_s {
   Serial threadSerial;          /* serial of next thread */
 
   ShieldStruct shieldStruct;
+
+  /* fields for collecting while the mutator runs <code/shared.c> */
+  Bool sharedRunning;           /* is there a collector thread? */
+  Bool sharedDone;              /* nothing left for that thread? */
+  double sharedFill;            /* fillMutatorSize when it got work */
 
   /* trace fields <code/trace.c> */
   TraceSet busyTraces;          /* set of running traces */

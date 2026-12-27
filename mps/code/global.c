@@ -345,6 +345,9 @@ Res GlobalsInit(Globals arenaGlobals)
   HistoryInit(ArenaHistory(arena));
 
   arena->emergency = FALSE;
+  arena->sharedRunning = FALSE;
+  arena->sharedDone = TRUE;
+  arena->sharedFill = 0.0;
 
   arena->stackWarm = NULL;
 
@@ -740,6 +743,13 @@ void (ArenaPoll)(Globals globals)
   start = ClockNow();
 
   EVENT1(ArenaPollBegin, arena);
+
+  if (SharedPoll(arena, start)) {
+    /* The collector's thread is at work. */
+    globals->pollThreshold = globals->fillMutatorSize + ArenaPollALLOCTIME;
+    globals->insidePoll = FALSE;
+    return;
+  }
 
   do {
     moreWork = TracePoll(&tracedWork, &worldCollected, globals,

@@ -190,6 +190,7 @@ Res ChunkInit(Chunk chunk, Arena arena, Addr base, Addr limit, Size reserved,
   chunk->base = base;
   chunk->limit = limit;
   chunk->reserved = reserved;
+  chunk->alias = 0;
   size = ChunkSize(chunk);
 
   /* .overhead.pages: Chunk overhead for the page allocation table. */

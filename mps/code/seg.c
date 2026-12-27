@@ -135,6 +135,8 @@ static Res segAbsInit(Seg seg, Pool pool, Addr base, Size size, ArgList args)
   seg->defer = WB_DEFER_INIT;
   seg->depth = 0;
   seg->queued = FALSE;
+  seg->syncOnly = FALSE;
+  seg->alias = 0;
   seg->firstTract = NULL;
   RingInit(SegPoolRing(seg));
 

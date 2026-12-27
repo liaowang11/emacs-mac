@@ -406,6 +406,42 @@ mps_bool_t mps_arena_busy(mps_arena_t arena)
 }
 
 
+/* mps_shared_enable -- prepare for mps_arena_shared_start
+ *
+ * Must be called before the arena is created.  <code/shared.c>
+ */
+
+void mps_shared_enable(void)
+{
+  SharedEnabled = TRUE;
+}
+
+
+/* mps_arena_shared_start -- collect in a thread of its own */
+
+mps_res_t mps_arena_shared_start(mps_arena_t arena)
+{
+  Res res;
+  ArenaEnter(arena);
+  res = SharedStart(arena);
+  ArenaLeave(arena);
+  return (mps_res_t)res;
+}
+
+
+/* mps_ss_alias -- at which distance from the objects are we scanning?
+ *
+ * If this is not 0, the scan method gets a second address of the
+ * objects, and the mutator may be running.
+ */
+
+size_t mps_ss_alias(mps_ss_t mps_ss)
+{
+  ScanState ss = PARENT(ScanStateStruct, ss_s, mps_ss);
+  return (size_t)ss->alias;
+}
+
+
 /* mps_arena_has_addr -- is this address managed by this arena? */
 
 mps_bool_t mps_arena_has_addr(mps_arena_t arena, mps_addr_t p)

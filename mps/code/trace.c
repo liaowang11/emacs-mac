@@ -113,6 +113,7 @@ void ScanStateInit(ScanState ss, TraceSet ts, Arena arena,
   ss->fixedSummary = RefSetEMPTY;
   ss->arena = arena;
   ss->wasMarked = TRUE;
+  ss->alias = 0;
   ScanStateSetWhite(ss, white);
   STATISTIC(ss->fixRefCount = (Count)0);
   STATISTIC(ss->segRefCount = (Count)0);
@@ -1280,11 +1281,22 @@ static Res traceScanSegRes(TraceSet ts, Rank rank, Arena arena, Seg seg)
     ScanState ss = &ssStruct;
     ScanStateInitSeg(ss, ts, arena, rank, white, seg);
 
-    /* Expose the segment to make sure we can scan it. */
-    ShieldExpose(arena, seg);
-    res = SegScan(&wasTotal, seg, ss);
-    /* Cover, regardless of result */
-    ShieldCover(arena, seg);
+    /* Scan at the second address, if there is one, because then the
+       mutator can run. <code/shared.c> */
+    if (seg->alias != 0 && !seg->syncOnly && ss->fix == SegFix) {
+      ss->alias = seg->alias;
+      res = SegScan(&wasTotal, seg, ss);
+      if (res == ResUNIMPL)
+        /* There is an object that the client can only scan with the
+           mutator stopped. */
+        seg->syncOnly = TRUE;
+    } else {
+      /* Expose the segment to make sure we can scan it. */
+      ShieldExpose(arena, seg);
+      res = SegScan(&wasTotal, seg, ss);
+      /* Cover, regardless of result */
+      ShieldCover(arena, seg);
+    }
 
     traceSetUpdateCounts(ts, arena, ss, traceAccountingPhaseSegScan);
     /* Count segments scanned pointlessly */
@@ -1359,6 +1371,8 @@ static Res traceScanSeg(TraceSet ts, Rank rank, Arena arena, Seg seg)
   Res res;
 
   res = traceScanSegRes(ts, rank, arena, seg);
+  if (res == ResUNIMPL && seg->syncOnly)
+    res = traceScanSegRes(ts, rank, arena, seg);
   if(ResIsAllocFailure(res)) {
     ArenaSetEmergency(arena, TRUE);
     res = traceScanSegRes(ts, rank, arena, seg);
@@ -1785,7 +1799,18 @@ Res TraceStart(Trace trace, double mortality, double finishingTime)
   TracePostStartMessage(trace);
 
   /* All traces must flip at beginning at the moment. */
-  return traceFlip(trace);
+  res = traceFlip(trace);
+  if (res != ResOK)
+    return res;
+
+  /* The flip has scanned all ambiguous references, so leave RankAMBIG.
+     traceFindGrey would do that, too, but the mutator may hit the read
+     barrier before (see TraceRankForAccess) if the trace is left to the
+     collector's thread. <code/shared.c> */
+  AVER(traceBand(trace) == RankAMBIG);
+  (void)traceBandAdvance(trace);
+  AVER(traceBand(trace) == RankEXACT);
+  return ResOK;
 }
 
 
@@ -1905,6 +1930,96 @@ failCondemn:
 }
 
 
+/* TraceSharedWork -- scan a segment while the mutator runs
+ *
+ * Returns FALSE if there is no such segment.  <code/shared.c>
+ */
+
+static Seg traceFindShared(Trace trace, Bool syncOnly)
+{
+  Arena arena = trace->arena;
+  Ring ring = ArenaGreyRing(arena, RankEXACT);
+  Ring node, nextNode;
+
+  /* In later bands, the order of scanning matters. */
+  if (trace->state != TraceFLIPPED || traceBand(trace) != RankEXACT)
+    return NULL;
+
+  RING_FOR(node, ring, nextNode) {
+    Seg seg = SegOfGreyRing(node);
+    if (TraceSetIsMember(SegGrey(seg), trace)
+        && seg->propagationNeeded == TraceSetEMPTY
+        && (seg->alias == 0 || seg->syncOnly) == syncOnly)
+      return seg;
+  }
+  return NULL;
+}
+
+Bool TraceSharedWork(Arena arena)
+{
+  Trace trace;
+  Seg seg;
+  Res res;
+  Work oldWork;
+  Clock start;
+
+  AVERT(Arena, arena);
+
+  if (arena->busyTraces == TraceSetEMPTY || ArenaEmergency(arena)
+      || ArenaGlobals(arena)->clamped)
+    return FALSE;
+  trace = ArenaTrace(arena, (TraceId)0);
+  seg = traceFindShared(trace, FALSE);
+  if (seg == NULL)
+    return FALSE;
+
+  start = ClockNow();
+  oldWork = traceWork(trace);
+  res = traceScanSegRes(TraceSetSingle(trace), RankEXACT, arena, seg);
+  arena->tracedWork += (double)(traceWork(trace) - oldWork);
+  ArenaAccumulateTime(arena, start, ClockNow());
+
+  /* After an allocation failure, the segment is still grey, and the
+     mutator's thread will deal with it. */
+  AVER(res == ResOK || res == ResUNIMPL || ResIsAllocFailure(res));
+  return res == ResOK || res == ResUNIMPL;
+}
+
+
+/* TraceSyncWork -- scan a segment that TraceSharedWork leaves alone */
+
+Bool TraceSyncWork(Arena arena)
+{
+  Trace trace;
+  Seg seg;
+  Work oldWork;
+  Res res;
+
+  AVERT(Arena, arena);
+
+  if (arena->busyTraces == TraceSetEMPTY)
+    return FALSE;
+  trace = ArenaTrace(arena, (TraceId)0);
+  seg = traceFindShared(trace, TRUE);
+  if (seg == NULL)
+    return FALSE;
+  oldWork = traceWork(trace);
+  res = traceScanSeg(TraceSetSingle(trace), RankEXACT, arena, seg);
+  AVER(res == ResOK);
+  arena->tracedWork += (double)(traceWork(trace) - oldWork);
+  return TRUE;
+}
+
+
+/* TraceSharedPending -- is there anything for TraceSharedWork? */
+
+Bool TraceSharedPending(Arena arena)
+{
+  return arena->busyTraces != TraceSetEMPTY
+    && traceFindShared(ArenaTrace(arena, (TraceId)0), FALSE) != NULL;
+}
+
+
 /* TracePoll -- Check if there's any tracing work to be done
  *
  * Consider starting a trace if none is running; advance the running
@@ -1934,6 +2049,11 @@ Bool TracePoll(Work *workReturn, Bool *collectWorldReturn, Globals globals,
     if (!PolicyStartTrace(&trace, collectWorldReturn, arena,
                           collectWorldAllowed))
       return FALSE;
+    if (SharedTraceStarted(arena)) {
+      /* The collector's thread goes on from here. */
+      *workReturn = 0;
+      return FALSE;
+    }
   }
 
   AVER(arena->busyTraces == TraceSetSingle(trace));

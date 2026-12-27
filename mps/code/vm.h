@@ -26,6 +26,8 @@ typedef struct VMStruct {
   Addr base, limit;             /* aligned boundaries of reserved space */
   Size reserved;                /* total reserved address space */
   Size mapped;                  /* total mapped memory */
+  void *aliasBlock;             /* second mapping (.alias), or NULL */
+  Size alias;                   /* its distance from base, or 0 */
 } VMStruct;
 
 
@@ -41,6 +43,7 @@ extern Bool VMCheck(VM vm);
 extern Res VMParamFromArgs(void *params, size_t paramSize, ArgList args);
 extern Res VMInit(VM vmReturn, Size size, Size grainSize, void *params);
 extern void VMFinish(VM vm);
+extern Res VMAliasInit(VM vm);
 extern Addr (VMBase)(VM vm);
 extern Addr (VMLimit)(VM vm);
 extern Res VMMap(VM vm, Addr base, Addr limit);

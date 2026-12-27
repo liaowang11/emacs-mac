@@ -96,6 +96,7 @@ typedef struct ChunkStruct {
   Index pages;          /* index of the page after the last allocatable page */
   BT allocTable;        /* page allocation table */
   Page pageTable;       /* the page table */
+  Size alias;           /* distance to the second mapping, or 0 */
   Count pageTablePages; /* number of pages occupied by page table */
   Size reserved;        /* reserved address space for chunk (including overhead
                            such as losses due to alignment): must not change

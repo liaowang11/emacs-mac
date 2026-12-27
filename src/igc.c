@@ -1067,6 +1067,8 @@ arena_unclamp (struct igc *gc)
   gc->clamped = false;
 }
 
+static bool use_collector_thread (void);
+
 static void
 set_state (enum igc_state state)
 {
@@ -1085,6 +1087,11 @@ set_state (enum igc_state state)
       igc_assert (old_state == IGC_STATE_USABLE_PARKED);
       arena_release (global_igc);
       igc_assert (global_igc->park_count == 0);
+      if (use_collector_thread ()
+	  && mps_arena_shared_start (global_igc->arena) != MPS_RES_OK)
+	{
+	  /* No problem: Lisp threads do the work, then.  */
+	}
       break;
 
     case IGC_STATE_DEAD:
@@ -2515,6 +2522,37 @@ fix_weak_and_pair_vector (mps_ss_t ss, struct pair_vector *pv)
 
 #endif
 
+/* Value is true if a pseudo-vector of type TYPE can be scanned at a
+   second address while Lisp is running, see mps/code/shared.c.  That is
+   not possible if scanning it reads memory outside of MPS that Lisp may
+   change at the same time, or if it stores pointers to the object
+   itself, or uses its address.  */
+
+static bool
+is_shared_scan_safe (enum pvec_type type)
+{
+  switch (type)
+    {
+    case PVEC_NORMAL_VECTOR:
+    case PVEC_FREE:
+    case PVEC_BIGNUM:
+    case PVEC_MARKER:
+    case PVEC_OVERLAY:
+    case PVEC_SYMBOL_WITH_POS:
+    case PVEC_BOOL_VECTOR:
+    case PVEC_HASH_TABLE:
+    case PVEC_OBARRAY:
+    case PVEC_SUBR:
+    case PVEC_CLOSURE:
+    case PVEC_CHAR_TABLE:
+    case PVEC_SUB_CHAR_TABLE:
+    case PVEC_RECORD:
+      return true;
+    default:
+      return false;
+    }
+}
+
 static mps_res_t fix_vector (mps_ss_t ss, struct Lisp_Vector *v);
 static mps_res_t fix_marker_vector (mps_ss_t ss, struct Lisp_Vector *v);
 #ifndef USE_EPHEMERON_POOL
@@ -3173,7 +3211,7 @@ fix_bignum (mps_ss_t ss, struct Lisp_Bignum *b)
   MPS_SCAN_BEGIN (ss)
   {
     mpz_ptr p = b->value;
-    p->_mp_d = b->limbs;
+    p->_mp_d = (mp_limb_t *) ((uintptr_t) b->limbs - mps_ss_alias (ss));
   }
   MPS_SCAN_END (ss);
   return MPS_RES_OK;
@@ -3287,9 +3325,13 @@ fix_ts_parser (mps_ss_t ss, struct Lisp_TS_Parser *p)
 static mps_res_t
 fix_vector (mps_ss_t ss, struct Lisp_Vector *v)
 {
+  enum pvec_type type = pseudo_vector_type (v);
+  if (!is_shared_scan_safe (type) && mps_ss_alias (ss) != 0)
+    return MPS_RES_UNIMPL;
+
   MPS_SCAN_BEGIN (ss)
   {
-    switch (pseudo_vector_type (v))
+    switch (type)
       {
       case PVEC_OBARRAY:
 	IGC_FIX_CALL_FN (ss, v, fix_obarray);
@@ -5739,7 +5781,9 @@ igc_update_exthdr (union igc_header *h, struct igc_exthdr exthdr_data)
   /* On IA-32, the upper 32-bit word is 0 after this, which is okay.  */
   uint64_t v = (intptr_t) exthdr + IGC_TAG_EXTHDR;
   *(uint64_t *) h = v;
-  if (old_hdr)
+  /* The collector's thread may be reading the old header right now, so
+     don't free it if there is such a thread.  This is rare and small.  */
+  if (old_hdr && !use_collector_thread ())
     xfree (old_hdr);
 }
 
@@ -5853,10 +5897,22 @@ read_arena_size (size_t *size)
   return ok;
 }
 
+/* Whether a thread of its own does most of the collector's work while
+   Lisp runs, see mps/code/shared.c.  EMACS_IGC_THREAD=0 prevents it.  */
+
+static bool
+use_collector_thread (void)
+{
+  const char *env = getenv ("EMACS_IGC_THREAD");
+  return !env || strcmp (env, "0") != 0;
+}
+
 static void
 make_arena (struct igc *gc)
 {
   mps_res_t res;
+  if (use_collector_thread ())
+    mps_shared_enable ();
   MPS_ARGS_BEGIN (args)
   {
     MPS_ARGS_ADD (args, MPS_KEY_PAUSE_TIME, 0.01);

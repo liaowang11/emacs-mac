@@ -161,6 +161,13 @@ static Res AMCSegInit(Seg seg, Pool pool, Addr base, Size size, ArgList args)
   amcseg->old = FALSE;
   amcseg->deferred = FALSE;
 
+  {
+    Chunk chunk;
+    Bool b = ChunkOfAddr(&chunk, PoolArena(pool), base);
+    AVER(b);
+    seg->alias = chunk->alias;
+  }
+
   SetClassOfPoly(seg, CLASS(amcSeg));
   amcseg->sig = amcSegSig;
   AVERC(amcSeg, amcseg);
@@ -989,9 +996,13 @@ static Res AMCBufferFill(Addr *baseReturn, Addr *limitReturn,
     AVER(SizeIsAligned(padSize, PoolAlignment(pool)));
     AVER(AddrAdd(limit, padSize) == SegLimit(seg));
     if(padSize > 0) {
-      ShieldExpose(arena, seg);
-      (*pool->format->pad)(limit, padSize);
-      ShieldCover(arena, seg);
+      if (seg->alias != 0)
+        (*pool->format->pad)(AddrAdd(limit, seg->alias), padSize);
+      else {
+        ShieldExpose(arena, seg);
+        (*pool->format->pad)(limit, padSize);
+        ShieldCover(arena, seg);
+      }
     }
   }
 
@@ -1036,9 +1047,13 @@ static void amcSegBufferEmpty(Seg seg, Buffer buffer)
 
   /* <design/poolamc#.flush.pad> */
   if (init < limit) {
-    ShieldExpose(arena, seg);
-    (*pool->format->pad)(init, AddrOffset(init, limit));
-    ShieldCover(arena, seg);
+    if (seg->alias != 0)
+      (*pool->format->pad)(AddrAdd(init, seg->alias), AddrOffset(init, limit));
+    else {
+      ShieldExpose(arena, seg);
+      (*pool->format->pad)(init, AddrOffset(init, limit));
+      ShieldCover(arena, seg);
+    }
   }
 
   /* Any allocation in the buffer (including the padding object just
@@ -1279,9 +1294,10 @@ static Res amcSegScanNailedRange(Bool *totalReturn, Bool *moreReturn,
   clientLimit = AddrAdd(limit, headerSize);
   while (p < clientLimit) {
     Addr q;
-    q = (*format->skip)(p);
+    q = AddrSub((*format->skip)(AddrAdd(p, ss->alias)), ss->alias);
     if ((*amc->pinned)(amc, board, p, q)) {
-      Res res = TraceScanFormat(ss, p, q);
+      Res res = TraceScanFormat(ss, AddrAdd(p, ss->alias),
+                                AddrAdd(q, ss->alias));
       if(res != ResOK) {
         *totalReturn = FALSE;
         *moreReturn = TRUE;
@@ -1429,7 +1445,8 @@ static Res amcSegScan(Bool *totalReturn, Seg seg, ScanState ss)
       *totalReturn = TRUE;
       return ResOK;
     }
-    res = TraceScanFormat(ss, base, limit);
+    res = TraceScanFormat(ss, AddrAdd(base, ss->alias),
+                          AddrAdd(limit, ss->alias));
     if(res != ResOK) {
       *totalReturn = FALSE;
       return res;
@@ -1442,7 +1459,8 @@ static Res amcSegScan(Bool *totalReturn, Seg seg, ScanState ss)
   AVER(SegBase(seg) <= base);
   AVER(base <= AddrAdd(SegLimit(seg), format->headerSize));
   if(base < limit) {
-    res = TraceScanFormat(ss, base, limit);
+    res = TraceScanFormat(ss, AddrAdd(base, ss->alias),
+                          AddrAdd(limit, ss->alias));
     if(res != ResOK) {
       *totalReturn = FALSE;
       return res;
@@ -1552,6 +1570,7 @@ static Res amcSegFix(Seg seg, ScanState ss, Ref *refIO)
   amcGen gen;          /* generation of old copy of object */
   TraceSet grey;       /* greyness of object being relocated */
   Seg toSeg;           /* segment to which object is being relocated */
+  Size alias;          /* distance to second address of seg, or 0 */
   TraceId ti;
   Trace trace;
 
@@ -1596,13 +1615,16 @@ static Res amcSegFix(Seg seg, ScanState ss, Ref *refIO)
   arena = pool->arena;
 
   /* .exposed.seg: Statements tagged ".exposed.seg" below require */
-  /* that "seg" (that is: the 'from' seg) has been ShieldExposed. */
-  ShieldExpose(arena, seg);
-  newRef = (*format->isMoved)(ref);  /* .exposed.seg */
+  /* that "seg" (that is: the 'from' seg) has been ShieldExposed, or */
+  /* that they use its second address. */
+  alias = seg->alias;
+  if (alias == 0)
+    ShieldExpose(arena, seg);
+  newRef = (*format->isMoved)(AddrAdd(ref, alias));  /* .exposed.seg */
 
   if(newRef == (Addr)0) {
     Addr clientQ;
-    clientQ = (*format->skip)(ref);
+    clientQ = AddrSub((*format->skip)(AddrAdd(ref, alias)), alias);
 
     /* If object is nailed already then we mustn't copy it: */
     if (SegNailed(seg) != TraceSetEMPTY
@@ -1642,23 +1664,30 @@ static Res amcSegFix(Seg seg, ScanState ss, Ref *refIO)
       newRef = AddrAdd(newBase, headerSize);
 
       toSeg = BufferSeg(buffer);
-      ShieldExpose(arena, toSeg);
+      if (toSeg->alias == 0)
+        ShieldExpose(arena, toSeg);
 
       /* Since we're moving an object from one segment to another, */
       /* union the greyness and the summaries together. */
       grey = SegGrey(seg);
       if(SegRankSet(seg) != RankSetEMPTY) { /* not for AMCZ */
         grey = TraceSetUnion(grey, ss->traces);
-        SegSetSummary(toSeg, RefSetUnion(SegSummary(toSeg), SegSummary(seg)));
+        RefSet summary = RefSetUnion(SegSummary(toSeg), SegSummary(seg));
+        if (summary != SegSummary(toSeg))
+          SegSetSummary(toSeg, summary);
       } else {
         AVER_CRITICAL(SegRankSet(toSeg) == RankSetEMPTY);
       }
-      SegSetGrey(toSeg, TraceSetUnion(SegGrey(toSeg), grey));
+      grey = TraceSetUnion(SegGrey(toSeg), grey);
+      if (grey != SegGrey(toSeg))
+        SegSetGrey(toSeg, grey);
 
       /* <design/trace#.fix.copy> */
-      (void)AddrCopy(newBase, base, length);  /* .exposed.seg */
+      (void)AddrCopy(AddrAdd(newBase, toSeg->alias), AddrAdd(base, alias),
+                     length);  /* .exposed.seg */
 
-      ShieldCover(arena, toSeg);
+      if (toSeg->alias == 0)
+        ShieldCover(arena, toSeg);
     } while (!BUFFER_COMMIT(buffer, newBase, length));
 
     STATISTIC(ss->copiedSize += length);
@@ -1666,7 +1695,7 @@ static Res amcSegFix(Seg seg, ScanState ss, Ref *refIO)
       MustBeA(amcSeg, seg)->forwarded[ti] += length;
     TRACE_SET_ITER_END(ti, trace, ss->traces, ss->arena);
 
-    (*format->move)(ref, newRef);  /* .exposed.seg */
+    (*format->move)(AddrAdd(ref, alias), newRef);  /* .exposed.seg */
   } else {
     /* reference to broken heart (which should be snapped out -- */
     /* consider adding to (non-existent) snap-out cache here) */
@@ -1680,7 +1709,8 @@ updateReference:
   res = ResOK;
 
 returnRes:
-  ShieldCover(arena, seg);  /* .exposed.seg */
+  if (alias == 0)
+    ShieldCover(arena, seg);  /* .exposed.seg */
   return res;
 }
 
@@ -1711,7 +1741,8 @@ static void amcSegReclaimNailed(Pool pool, Trace trace, Seg seg)
 
   /* see <design/poolamc#.nailboard.limitations> for improvements */
   headerSize = format->headerSize;
-  ShieldExpose(arena, seg);
+  if (seg->alias == 0)
+    ShieldExpose(arena, seg);
   p = SegBase(seg);
   limit = SegBufferScanLimit(seg);
   padBase = p;
@@ -1721,7 +1752,8 @@ static void amcSegReclaimNailed(Pool pool, Trace trace, Seg seg)
     Size length;
     Bool preserve;
     clientP = AddrAdd(p, headerSize);
-    clientQ = (*format->skip)(clientP);
+    clientQ = AddrSub((*format->skip)(AddrAdd(clientP, seg->alias)),
+                      seg->alias);
     q = AddrSub(clientQ, headerSize);
     length = AddrOffset(p, q);
     if(amcSegHasNailboard(seg)) {
@@ -1730,7 +1762,7 @@ static void amcSegReclaimNailed(Pool pool, Trace trace, Seg seg)
       /* There's no nailboard, so preserve everything that hasn't been
        * forwarded. In this case, preservedInPlace* become somewhat
        * overstated. */
-      preserve = !(*format->isMoved)(clientP);
+      preserve = !(*format->isMoved)(AddrAdd(clientP, seg->alias));
     }
     if(preserve) {
       ++preservedInPlaceCount;
@@ -1738,7 +1770,7 @@ static void amcSegReclaimNailed(Pool pool, Trace trace, Seg seg)
       if (padLength > 0) {
         /* Replace run of forwarding pointers and unreachable objects
          * with a padding object. */
-        (*format->pad)(padBase, padLength);
+        (*format->pad)(AddrAdd(padBase, seg->alias), padLength);
         STATISTIC(bytesReclaimed += padLength);
         padLength = 0;
       }
@@ -1755,10 +1787,11 @@ static void amcSegReclaimNailed(Pool pool, Trace trace, Seg seg)
   if (padLength > 0) {
     /* Replace final run of forwarding pointers and unreachable
      * objects with a padding object. */
-    (*format->pad)(padBase, padLength);
+    (*format->pad)(AddrAdd(padBase, seg->alias), padLength);
     STATISTIC(bytesReclaimed += padLength);
   }
-  ShieldCover(arena, seg);
+  if (seg->alias == 0)
+    ShieldCover(arena, seg);
 
   SegSetNailed(seg, TraceSetDel(SegNailed(seg), trace));
   SegSetWhite(seg, TraceSetDel(SegWhite(seg), trace));

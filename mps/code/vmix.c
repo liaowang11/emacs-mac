@@ -53,6 +53,11 @@
 #include <sys/types.h> /* mmap, munmap */
 #include <unistd.h> /* sysconf, _SC_PAGESIZE */
 
+#if defined(MPS_OS_XC)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
+
 SRCID(vmix, "$Id$");
 
 
@@ -128,6 +133,8 @@ Res VMInit(VM vm, Size size, Size grainSize, void *params)
   AVER(vm->limit <= AddrAdd((Addr)vm->block, reserved));
   vm->reserved = reserved;
   vm->mapped = 0;
+  vm->aliasBlock = NULL;
+  vm->alias = 0;
 
   vm->sig = VMSig;
   AVERT(VM, vm);
@@ -156,6 +163,67 @@ void VMFinish(VM vm)
 
   r = munmap(vm->block, vm->reserved);
   AVER(r == 0);
+  if (vm->aliasBlock != NULL) {
+    r = munmap(vm->aliasBlock, vm->reserved);
+    AVER(r == 0);
+  }
+}
+
+
+/* VMAliasInit -- map all memory of the VM at a second address, too
+ *
+ * .alias: The second mapping is never protected.  Through it, the
+ * collector can read and write a segment while the mutator is running
+ * and the first mapping stays protected.  Must be called before the
+ * first VMMap.  See <code/shared.c>.
+ */
+
+Res VMAliasInit(VM vm)
+{
+  void *block;
+
+  AVERT(VM, vm);
+  AVER(VMMapped(vm) == 0);
+  AVER(vm->aliasBlock == NULL);
+
+#if defined(MPS_OS_XC)
+  block = mmap(0, vm->reserved, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
+  if (block == MAP_FAILED)
+    return ResRESOURCE;
+  vm->aliasBlock = block;
+  /* Unsigned arithmetic, may wrap around. */
+  vm->alias = (Size)block - (Size)vm->block;
+  return ResOK;
+#else
+  UNUSED(block);
+  return ResUNIMPL;
+#endif
+}
+
+
+/* vmAliasMap -- map a range at its second address */
+
+static Res vmAliasMap(VM vm, Addr base, Size size)
+{
+#if defined(MPS_OS_XC)
+  mach_vm_address_t alias = (mach_vm_address_t)base + vm->alias;
+  vm_prot_t cur, max;
+  kern_return_t kr;
+
+  kr = mach_vm_remap(mach_task_self(), &alias, size, 0,
+                     VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+                     mach_task_self(), (mach_vm_address_t)base,
+                     FALSE, &cur, &max, VM_INHERIT_NONE);
+  if (kr != KERN_SUCCESS)
+    return ResMEMORY;
+  AVER(alias == (mach_vm_address_t)base + vm->alias);
+  AVER((cur & (VM_PROT_READ | VM_PROT_WRITE))
+       == (VM_PROT_READ | VM_PROT_WRITE));
+  return ResOK;
+#else
+  UNUSED(vm); UNUSED(base); UNUSED(size);
+  return ResUNIMPL;
+#endif
 }
 
 
@@ -204,6 +272,16 @@ Res VMMap(VM vm, Addr base, Addr limit)
     return ResMEMORY;
   }
 
+  if (vm->aliasBlock != NULL) {
+    Res res = vmAliasMap(vm, base, size);
+    if (res != ResOK) {
+      result = mmap((void *)base, (size_t)size, PROT_NONE,
+                    MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0);
+      AVER(result == (void *)base);
+      return res;
+    }
+  }
+
   vm->mapped += size;
   AVER(VMMapped(vm) <= VMReserved(vm));
 
@@ -234,6 +312,14 @@ void VMUnmap(VM vm, Addr base, Addr limit)
               PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_FIXED,
               -1, 0);
   AVER(addr == (void *)base);
+
+  if (vm->aliasBlock != NULL) {
+    void *alias = (void *)AddrAdd(base, vm->alias);
+    addr = mmap(alias, (size_t)size,
+                PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_FIXED,
+                -1, 0);
+    AVER(addr == alias);
+  }
 
   vm->mapped -= size;
 
