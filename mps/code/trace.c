@@ -48,7 +48,11 @@ Bool ScanStateCheck(ScanState ss)
   TRACE_SET_ITER(ti, trace, ss->traces, ss->arena)
     white = ZoneSetUnion(white, ss->arena->trace[ti].white);
   TRACE_SET_ITER_END(ti, trace, ss->traces, ss->arena);
+#if defined(CHECK_YOUNG)
+  CHECKL(ss->zones == white);
+#else
   CHECKL(ScanStateWhite(ss) == white);
+#endif
   CHECKU(Arena, ss->arena);
   /* Summaries could be anything, and can't be checked. */
   CHECKL(TraceSetCheck(ss->traces));
@@ -117,6 +121,8 @@ void ScanStateInit(ScanState ss, TraceSet ts, Arena arena,
   ss->young = FALSE;
 #if defined(CHECK_YOUNG)
   ss->foundWhite = FALSE;
+  ss->anyYoung = FALSE;
+  ss->zones = white;
 #endif
   ScanStateSetWhite(ss, white);
   STATISTIC(ss->fixRefCount = (Count)0);
@@ -143,6 +149,10 @@ void ScanStateInitSeg(ScanState ss, TraceSet ts, Arena arena,
   AVERT(Seg, seg);
 
   ScanStateInit(ss, ts, arena, rank, white);
+#if defined(CHECK_YOUNG)
+  if (rank == RankEXACT)
+    ScanStateSetWhite(ss, ZoneSetUNIV); /* .young.check */
+#endif
   if (PoolFormat(&format, SegPool(seg))) {
     ss->formatScan = format->scan;
   }
@@ -1369,7 +1379,8 @@ static Res traceScanSegRes(TraceSet ts, Rank rank, Arena arena, Seg seg)
 
 #if defined(CHECK_YOUNG)
     /* .young.check: For testing, TraceStart doesn't skip the segments that
-       it could skip.  Would it have been right? */
+       it could skip.  Would it have been right?  And scans look at the
+       references to all zones, to find errors in noYoung when it's set. */
     AVER(!seg->skippable || !ss->foundWhite);
     if (res == ResOK)
       seg->skippable = FALSE;
@@ -1388,8 +1399,16 @@ static Res traceScanSegRes(TraceSet ts, Rank rank, Arena arena, Seg seg)
      *   (see TraceCondemnEnd), so that a reference to one of them passes
      *   the zone check, and gets to _mps_fix2.
      *
-     * - The mutator can't write to a grey segment.  So this scan sees only
-     *   references that existed at the flip.
+     * - The mutator can't write to a grey segment.  So if the segment has
+     *   been grey since the flip, this scan sees only references that
+     *   existed at the flip.
+     *
+     * .young.late: But a segment can become grey later, when objects are
+     * copied into it.  If the mutator was able to write to it before, it
+     * may refer to a new object, which is in the nursery, but maybe not in
+     * a white zone, so that this scan wouldn't notice.  Then don't set
+     * noYoung, but leave that to the next trace.  (If noYoung is still set
+     * at that time, there was no write.)
      *
      * - Once noYoung is set, a write to the segment faults, and that clears
      *   it (see TraceSegAccess).
@@ -1406,10 +1425,13 @@ static Res traceScanSegRes(TraceSet ts, Rank rank, Arena arena, Seg seg)
       if (ss->young) {
         if (seg->defer < WB_YOUNG_DELAY)
           seg->defer = WB_YOUNG_DELAY;
-      } else if (seg->defer > 0)
+      } else if (seg->defer > (seg->lateGrey ? 1 : 0))
         --seg->defer;
       SegSetNoYoung(seg, res == ResOK && wasTotal
-                         && !ss->young && seg->defer == 0);
+                         && !ss->young && !seg->lateGrey && seg->defer == 0);
+#if defined(CHECK_YOUNG)
+      AVER(!seg->noYoung || !ss->anyYoung);
+#endif
     } else {
       SegSetNoYoung(seg, FALSE);
 
@@ -1630,8 +1652,14 @@ mps_res_t _mps_fix2(mps_ss_t mps_ss, mps_addr_t *mps_ref_io)
       ++ss->segRefCount;
       EVENT_CRITICAL1(TraceFixSeg, seg);
     });
-    if (seg->young)
-      ss->young = TRUE; /* .young */
+    if (seg->young) {
+#if defined(CHECK_YOUNG)
+      ss->anyYoung = TRUE;
+      if (ZoneSetInter(ss->zones, ZoneSetAddAddr(ss->arena, ZoneSetEMPTY, ref))
+          != ZoneSetEMPTY)
+#endif
+        ss->young = TRUE; /* .young */
+    }
     goto done;
   }
 

@@ -101,12 +101,13 @@ MPS as it is stops Lisp to collect, in steps, and Lisp waits again whenever it t
 
 macOS counts a page twice if both mappings have used it.  About a second after a collection the thread resets the second mapping, and the number is right again, or too low until Lisp touches the pages.  ~(igc-info)~ has the real size under "committed".
 
-~(igc--shared-stats)~ returns counts and times.  To compare with the old collector in batch mode, set ~gc-cons-percentage~ to 0.1 there, because batch mode uses 1.0.
+~(igc--shared-stats)~ returns counts and times.  To compare with the old collector in batch mode, set ~gc-cons-percentage~ to 0.1 there, because batch mode uses 1.0, and configure it with ~--disable-gc-mark-trace~, which makes it nearly twice as fast.
 
 ** Checks
 
-- ~make MPS_CONFIG=-DCHECK_YOUNG~ (after deleting =src/mps.o=) scans the segments that could be skipped, too, and aborts if one of them does refer to a young object.  Add ~-DCONFIG_VAR_COOL~ for all checks of MPS.
+- ~make MPS_CONFIG=-DCHECK_YOUNG~ (after deleting =src/mps.o=) scans the segments that could be skipped, too, and aborts if one of them does refer to a young object, or if a segment is wrongly recorded as having no such references.  Subprocesses for native compilation find most errors here, but Emacs only notes in ~*Async-native-compile-log*~ that they crashed, so look for crash reports, too.  Add ~-DCONFIG_VAR_COOL~ for all checks of MPS.
 - ~EMACS_IGC_GENS="2000 0.5"~ collects nearly all the time.  Run the unit tests and =test/manual/mac-gui-stress= with it.
+- A thread must be registered with MPS before it reads or writes any Lisp object, because macOS delivers memory exceptions to MPS for each thread separately.  ~igc-tests-thread-start~ tests that.
 - An error in the collector's thread must not hang Emacs.  To test that, let ~sharedThread~ fail on purpose after some number of steps.
 
 * Differences from NS port

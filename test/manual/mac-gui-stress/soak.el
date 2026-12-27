@@ -58,6 +58,10 @@
       (sk-log "AREA %.1f Mpx" (/ (apply #'+ (mapcar (lambda (f) (* 4.0 (frame-pixel-width f) (frame-pixel-height f))) (frame-list))) 1e6))
       (mapc (lambda (f) (unless (eq f (selected-frame)) (ignore-errors (delete-frame f t)))) (frame-list)) (delete-other-windows) (set-frame-size nil 80 24)
       (run-at-time 4 nil (lambda () (if (fboundp (quote igc-collect)) (igc-collect) (garbage-collect)) (sk-log "CLOSED frames=%d mem=%s" (length (frame-list)) (sk-rss))
+      (when-let* ((b (get-buffer "*Async-native-compile-log*")))
+        (with-current-buffer b
+          (let ((n (count-matches "^Fatal error [0-9]\\|fatal error: assertion" (point-min) (point-max))))
+            (when (> n 0) (sk-log "ERR %d compiler processes crashed" n)))))
       (sk-log "END n=%d max=%.2f" sk-n sk-max) (let (kill-emacs-hook) (kill-emacs 0))))))))
 (run-at-time 1 nil (lambda () (sk-log "START pid=%d %s" (emacs-pid) emacs-version) (setq sk-end (+ (float-time) sk-secs)) (sk-tick)))
 

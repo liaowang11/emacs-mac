@@ -138,6 +138,8 @@ static Res segAbsInit(Seg seg, Pool pool, Addr base, Size size, ArgList args)
   seg->syncOnly = FALSE;
   seg->alias = 0;
   seg->young = FALSE;
+  seg->fresh = TRUE;
+  seg->lateGrey = FALSE;
   seg->noYoung = FALSE;
   seg->hot = 0;
 #if defined(CHECK_YOUNG)
@@ -1624,6 +1626,12 @@ static void mutatorSegSetGrey(Seg seg, TraceSet grey)
   /* the mutator is black. */
   arena = PoolArena(SegPool(seg));
   flippedTraces = arena->flippedTraces;
+  if (oldGrey == TraceSetEMPTY && grey != TraceSetEMPTY) {
+    /* <code/trace.c#.young.late> */
+    seg->lateGrey = TraceSetInter(grey, flippedTraces) != TraceSetEMPTY
+                    && !seg->fresh && !seg->noYoung;
+    seg->fresh = FALSE;
+  }
   if (TraceSetInter(oldGrey, flippedTraces) == TraceSetEMPTY) {
     if (TraceSetInter(grey, flippedTraces) != TraceSetEMPTY)
       ShieldRaise(arena, seg, AccessREAD);

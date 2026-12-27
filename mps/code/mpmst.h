@@ -241,6 +241,9 @@ typedef struct SegStruct {      /* segment structure */
   BOOLFIELD(skippable);         /* could TraceStart skip it? */
 #endif
   unsigned hot : 2;             /* mutator needed it, <code/trace.c#.hot> */
+  BOOLFIELD(fresh);             /* never been grey? */
+  BOOLFIELD(lateGrey);          /* maybe written to since the flip?
+                                   <code/trace.c#.young.late> */
   BOOLFIELD(noYoung);           /* no references to young segments, and
                                    protected? <code/trace.c#.young> */
   Size alias;                   /* distance to second mapping, or 0 */
@@ -434,6 +437,8 @@ typedef struct ScanStateStruct {
                                    still in the nursery? <trace.c#.young> */
 #if defined(CHECK_YOUNG)
   Bool foundWhite;              /* found a reference to a white segment? */
+  Bool anyYoung;                /* like young, but in any zone */
+  ZoneSet zones;                /* the white set */
 #endif
   Size alias;                   /* scanning at this distance from the
                                    segment, <code/shared.c> */
