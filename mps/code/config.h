@@ -84,7 +84,12 @@
 #define CHECKLEVEL      CheckLevelMINIMAL
 #endif
 /* no statistic meters */
+/* Emacs-local: no telemetry unless asked for.  Even when no log file is
+   written, each event reads the clock, and SegSetGrey is an event for
+   every object copied: this took about 20% of the time.  */
+#if defined(CONFIG_LOG_HOT)
 #define CONFIG_LOG
+#endif
 
 #endif /* CONFIG_VAR_* */
 
