@@ -89,6 +89,26 @@ MPS moves objects, and sees only the memory it knows.  In the Mac port that need
 - MPS looks for overlaps only when a new root has memory protection.  The search went through all roots, and a session with many native-compiled files has thousands: it took over a third of the time.
 - Native code is never unloaded with MPS.  So the dump also refers to =charscript= and =emoji-zwj= in =native-lisp=, outside =preloaded=.  A bundle that has only the preloaded files does not start.
 
+** Speed
+
+MPS as it is stops Lisp to collect, in steps, and Lisp waits again whenever it touches memory that was not scanned yet.  On Apple silicon the branch changes this:
+
+- *A thread of its own* (=mps/code/shared.c=).  Each chunk of the arena is mapped a second time.  The thread scans and copies objects through the second mapping, so the memory that Lisp sees can stay protected and Lisp keeps running.  Lisp threads still do the start of a collection (roots), objects that aren't safe to scan while Lisp runs (~is_shared_scan_safe~ in =igc.c=), weak references and the end.  ~EMACS_IGC_THREAD=0~ turns the thread off.
+- *Which old segments refer to young objects* (=.young= in =mps/code/trace.c=).  MPS guesses this from address zones.  In a session that has run for some time all zones are in use, so it scanned nearly the whole heap for each small collection.  Now each segment has a bit that is set by a scan and cleared by the write barrier.  This needs a single generation in ~EMACS_IGC_GENS~, which is the default; with more, the old guess is used.
+- *Order.*  Segments that Lisp was waiting for in one of the last collections are scanned first (=.hot=).
+- *Memory.*  The thread returns free memory to the system, most of it after a second without collections.
+- *Telemetry.*  MPS read the clock for each copied object, even with telemetry off.  Only ~-DCONFIG_LOG_HOT~ does that now.
+
+macOS counts a page twice if both mappings have used it.  About a second after a collection the thread resets the second mapping, and the number is right again, or too low until Lisp touches the pages.  ~(igc-info)~ has the real size under "committed".
+
+~(igc--shared-stats)~ returns counts and times.  To compare with the old collector in batch mode, set ~gc-cons-percentage~ to 0.1 there, because batch mode uses 1.0.
+
+** Checks
+
+- ~make MPS_CONFIG=-DCHECK_YOUNG~ (after deleting =src/mps.o=) scans the segments that could be skipped, too, and aborts if one of them does refer to a young object.  Add ~-DCONFIG_VAR_COOL~ for all checks of MPS.
+- ~EMACS_IGC_GENS="2000 0.5"~ collects nearly all the time.  Run the unit tests and =test/manual/mac-gui-stress= with it.
+- An error in the collector's thread must not hang Emacs.  To test that, let ~sharedThread~ fail on purpose after some number of steps.
+
 * Differences from NS port
 
 From Dec, 2019 post to emacs-devel by Yamamoto-san:
