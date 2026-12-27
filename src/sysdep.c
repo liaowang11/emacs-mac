@@ -1816,6 +1816,14 @@ deliver_thread_signal (int sig, signal_handler_t handler)
       igc_on_thread_crash ();
 #endif
       sigaction (sig, &process_fatal_action, 0);
+#ifdef DARWIN_OS
+      /* `abort' has blocked all signals in all other threads, and
+	 `sigprocmask' works on all threads, too.  */
+      sigset_t unblocked;
+      sigemptyset (&unblocked);
+      sigaddset (&unblocked, sig);
+      sigprocmask (SIG_UNBLOCK, &unblocked, 0);
+#endif
       pthread_kill (main_thread_id, sig);
 
       /* Avoid further damage while the main thread is exiting.  */
