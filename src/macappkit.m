@@ -6603,7 +6603,16 @@ mac_texture_create_with_surface (id <MTLDevice> device, IOSurfaceRef surface)
 {
   NSInteger deltaX, deltaY, srcX, srcY, width, height;
 
-  if ((delta.width == 0 && delta.height == 0) || NSIsEmptyRect (rect))
+  if (delta.width == 0 && delta.height == 0)
+    return;
+
+  /* The frame can be larger than the backing for a short time after it
+     has been resized.  */
+  NSRect boundsRect = {NSZeroPoint, self.size};
+  rect = NSIntersectionRect (rect, boundsRect);
+  rect = NSIntersectionRect (rect, NSOffsetRect (boundsRect, - delta.width,
+						 - delta.height));
+  if (NSIsEmptyRect (rect))
     return;
 
   [self invalidateRect:(NSOffsetRect (rect, delta.width, delta.height))];
