@@ -8041,7 +8041,11 @@ mac_ts_active_input_string_in_echo_area_p (struct frame *f)
 
 - (NSArrayOf (NSString *) *)validAttributesForMarkedText
 {
-  return nil;
+  /* Don't return nil.  AppKit adds NSDictationHiliteMarkedText to the
+     array it passes on to input methods only if there is an array, and
+     some of them (e.g., the voice input of WeType) take a client
+     without that attribute for one that doesn't accept text.  */
+  return @[];
 }
 
 - (NSString *)string
