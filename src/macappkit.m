@@ -12114,7 +12114,8 @@ void
 mac_fill_menubar (widget_value *first_wv, bool deep_p)
 {
   mac_within_gui (^{
-      NSMenu *newMenu, *mainMenu = [NSApp mainMenu], *helpMenu, *windowMenu = nil;
+      NSMenu *newMenu, *mainMenu = [NSApp mainMenu];
+      NSMenu *helpMenu = nil, *windowMenu = nil;
       NSMenu *existingWindowsMenu = nil;
       NSInteger index = 1, nitems = [mainMenu numberOfItems];
       bool needs_update_p = deep_p;
